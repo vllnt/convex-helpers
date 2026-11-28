@@ -12,7 +12,7 @@
  * @param fn - Async mapper function
  * @returns Promise resolving to mapped array in original order
  * @example
- * const docs = await asyncMap(ids, (id) => ctx.db.get(id));
+ * const docs = await asyncMap(ids, (id) => ctx.db.get("projects", id));
  */
 export async function asyncMap<T, TResult>(
   list: T[],
@@ -27,7 +27,7 @@ export async function asyncMap<T, TResult>(
  * @param list - Input array potentially containing null/undefined
  * @returns Array with all null and undefined values removed
  * @example
- * const docs = pruneNull(await asyncMap(ids, (id) => ctx.db.get(id)));
+ * const docs = pruneNull(await asyncMap(ids, (id) => ctx.db.get("projects", id)));
  */
 export function pruneNull<T>(list: (null | T | undefined)[]): T[] {
   return list.filter((item): item is T => item !== null && item !== undefined);
@@ -51,7 +51,7 @@ export class NullDocumentError extends Error {
  * @returns The value, narrowed to exclude null and undefined
  * @throws {NullDocumentError} When value is null or undefined
  * @example
- * const doc = nullThrows(await ctx.db.get(id), `Document ${id} not found`);
+ * const doc = nullThrows(await ctx.db.get("projects", id), `Document ${id} not found`);
  */
 export function nullThrows<T>(
   value: null | T | undefined,

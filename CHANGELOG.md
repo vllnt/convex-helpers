@@ -95,6 +95,8 @@ and this project adheres to
 - Shipped docs and source comments no longer name repository-only files (proof
   scripts, tests, the vitest config, maintainer publication notes) without a
   GitHub link.
+- Docs: the `asyncMap`, `pruneNull` and `nullThrows` TSDoc examples use
+  `ctx.db.get("projects", id)`, like the README.
 
 ## [0.2.0] - 2026-11-26
 
