@@ -73,7 +73,10 @@ tarball="$(find "$tmp/pack" -maxdepth 1 -name '*.tgz' -print -quit)"
 cd "$tmp/app"
 printf '{ "name": "package-test", "private": true, "type": "module", "packageManager": "%s" }\n' \
   "$package_manager" > package.json
-echo "  temp project uses $package_manager (pnpm $(pnpm --version))"
+pnpm_version="$(pnpm --version)"
+[[ "pnpm@$pnpm_version" == "${package_manager%%+*}" ]] ||
+  fail "temp project runs pnpm $pnpm_version, not $package_manager"
+echo "  temp project uses $package_manager (pnpm $pnpm_version)"
 pnpm add --prefer-offline --config.strict-peer-dependencies=true \
   --config.minimum-release-age="$release_age" \
   "$tarball" "${deps[@]}" > install.log 2>&1 || {
