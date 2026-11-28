@@ -45,10 +45,16 @@ and this project adheres to
   `@vitest/coverage-v8` 5.1.1, `@vllnt/typescript` 3.0.0 (with
   `exactOptionalPropertyTypes` left off so the published types do not change),
   pnpm 10.34.9.
-- Tooling: every push to `main` touching the package or its shipped docs
-  publishes a canary; the 7-day minimum release age moved to
+- Tooling: every push to `main` publishes a canary; the 7-day minimum release
+  age moved to
   [`pnpm-workspace.yaml`](https://github.com/vllnt/convex-helpers/blob/main/pnpm-workspace.yaml),
   where pnpm 10 reads it.
+- Internal: CI and publish set up pnpm through Corepack instead of the pnpm
+  action, and the package test pins the same pnpm; CI cancels only superseded
+  pull request runs; no update bot: dependency updates are a manual pass under
+  the 7-day rule; the policy callback timeout test runs on fake timers only (10 s
+  less per test run); a test now checks every cookie attribute that
+  `cookieSettingsForSite` returns.
 
 ### Added
 

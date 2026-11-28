@@ -115,8 +115,15 @@ describe("cookieSettingsForSite", () => {
 
   it("is undefined on http and set on https", () => {
     expect(cookieSettingsForSite("http://localhost:3211")).toBeUndefined();
-    expect(
-      cookieSettingsForSite("https://site.example")?.advanced.useSecureCookies,
-    ).toBe(true);
+    expect(cookieSettingsForSite("https://site.example")).toStrictEqual({
+      advanced: {
+        defaultCookieAttributes: {
+          httpOnly: true,
+          sameSite: "none",
+          secure: true,
+        },
+        useSecureCookies: true,
+      },
+    });
   });
 });

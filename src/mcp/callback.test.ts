@@ -4,17 +4,6 @@ import { validateRequest } from "./auth.js";
 import { policyCallback } from "./callback.js";
 
 describe("bounded policy callbacks", () => {
-  it("enforces its deadline with the real event loop", async () => {
-    await expect(
-      policyCallback(
-        () =>
-          new Promise<never>(() => {
-            // Deliberately unsettled callback; the real timer must release the caller.
-          }),
-      ),
-    ).rejects.toThrow("Policy callback timed out");
-  }, 15_000);
-
   it("returns values and propagates errors", async () => {
     expect(await policyCallback(() => 1)).toBe(1);
     await expect(
@@ -24,19 +13,24 @@ describe("bounded policy callbacks", () => {
     ).rejects.toThrow("secret");
   });
 
-  it("times out and cleans its timer", async () => {
+  it("times out after exactly 10 seconds and cleans its timer", async () => {
     vi.useFakeTimers();
     try {
+      let settled = false;
       const result = policyCallback(
         () =>
           new Promise<never>(() => {
             /* Deliberately unsettled host callback. */
           }),
-      );
+      ).finally(() => {
+        settled = true;
+      });
       const assertion = expect(result).rejects.toThrow(
         "Policy callback timed out",
       );
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       await assertion;
       expect(vi.getTimerCount()).toBe(0);
     } finally {
