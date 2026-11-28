@@ -40,6 +40,13 @@ release_age="$(sed -nE 's/^minimumReleaseAge: ([0-9]+)$/\1/p' pnpm-workspace.yam
 [[ "$release_age" =~ ^[0-9]+$ ]] ||
   fail "pnpm-workspace.yaml has no single 'minimumReleaseAge: <minutes>' line"
 
+# Corepack reads `packageManager` from the nearest package.json. The temp project
+# lives outside the repo, so it gets the repo's pinned pnpm instead of whatever
+# version Corepack would pick (possibly younger than the release-age gate).
+package_manager="$(node -p 'require(process.argv[1]).packageManager ?? ""' "$ROOT/package.json")"
+[[ "$package_manager" =~ ^pnpm@[0-9] ]] ||
+  fail "package.json has no 'packageManager: pnpm@<version>' field"
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -64,7 +71,9 @@ tarball="$(find "$tmp/pack" -maxdepth 1 -name '*.tgz' -print -quit)"
 [[ -n "$tarball" ]] || fail "pnpm pack produced no tarball"
 
 cd "$tmp/app"
-printf '{ "name": "package-test", "private": true, "type": "module" }\n' > package.json
+printf '{ "name": "package-test", "private": true, "type": "module", "packageManager": "%s" }\n' \
+  "$package_manager" > package.json
+echo "  temp project uses $package_manager (pnpm $(pnpm --version))"
 pnpm add --prefer-offline --config.strict-peer-dependencies=true \
   --config.minimum-release-age="$release_age" \
   "$tarball" "${deps[@]}" > install.log 2>&1 || {

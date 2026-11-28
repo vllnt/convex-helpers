@@ -40,14 +40,20 @@ pnpm test:package  # after pnpm build: import and type-check the packed tarball
 - Ensure all checks pass:
   `pnpm typecheck && pnpm lint && pnpm test && pnpm build`
 
+## Dependency updates
+
+No bot proposes updates. A maintainer updates dependencies by hand under the
+7-day rule: pnpm installs no version younger than 7 days (`minimumReleaseAge` in
+`pnpm-workspace.yaml`; only `@vllnt/*` is exempt). GitHub security alerts stay
+on.
+
 ## Releases
 
 Maintainers only. Every publish runs in `.github/workflows/publish.yml` with npm
 trusted publishing and provenance; nothing is published from a local machine.
 
-- Canary (`@canary`): every push to `main` that touches the package or its
-  shipped docs publishes one; to publish another, run the workflow manually on
-  `main`.
+- Canary (`@canary`): every push to `main` publishes one; to publish another,
+  run the workflow manually on `main`.
 - Stable (`@latest`): merge a PR that sets `package.json` `version` and adds a
   matching `## [X.Y.Z]` entry to `CHANGELOG.md`, then push the tag `vX.Y.Z` on
   that `main` commit. The workflow refuses a tag that is not on `main` or does
