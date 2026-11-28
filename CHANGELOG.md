@@ -53,7 +53,8 @@ and this project adheres to
   action, and the package test pins the same pnpm; CI cancels only superseded
   pull request runs; no update bot: dependency updates are a manual pass under
   the 7-day rule; the policy callback timeout test runs on fake timers only (10 s
-  less per test run).
+  less per test run); a test now checks every cookie attribute that
+  `cookieSettingsForSite` returns.
 
 ### Added
 
