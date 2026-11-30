@@ -13,7 +13,10 @@ and this project adheres to
 - `./mcp`: resource URI parameters are percent-decoded before validation, so a
   resource keyed by text with a space or a non-ASCII character can be read.
   Before, `docs://café` called the query with `caf%C3%A9`. Text that is not
-  valid percent-encoding is passed as sent, as before.
+  valid percent-encoding is passed as sent, as before. If your backing query
+  decoded parameters itself (for example with `decodeURIComponent`), remove
+  that: values are now decoded twice, and one with a literal `%` (sent as
+  `100%25`) fails to read.
 - The repository roadmap matches the released package: the foundation phase is
   done, 0.1.0 is published and `./mcp` shipped in it.
 - The repository agent guide says that `./builders` and `./validators` are

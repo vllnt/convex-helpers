@@ -361,13 +361,14 @@ run time. The `./identity` errors are `ConvexError`s: the code is in
   Send `cursor: ""` to get the first page.
 - Resources are registered as URI templates: they are listed by
   `resources/templates/list`, not `resources/list`.
-- Resource URI parameters arrive as strings: declare them with `v.string()`,
-  `v.id()`, string literals, `v.int64()`, `v.bytes()`, `v.float64()` or
-  `v.boolean()`. A `v.float64()` param takes decimal text (`1.5`, `-2`, `2e3`)
-  and a `v.boolean()` param takes exactly `true` or `false`; both are converted
-  before the query runs. Inside a union or array they are not converted, so a
-  union param matches only members that accept the raw string (strings, ids,
-  string literals, int64 or bytes).
+- Resource URI parameters arrive as percent-decoded strings (`docs://café`
+  passes `café`; text that is not valid percent-encoding is passed as sent):
+  declare them with `v.string()`, `v.id()`, string literals, `v.int64()`,
+  `v.bytes()`, `v.float64()` or `v.boolean()`. A `v.float64()` param takes
+  decimal text (`1.5`, `-2`, `2e3`) and a `v.boolean()` param takes exactly
+  `true` or `false`; both are converted before the query runs. Inside a union
+  or array they are not converted, so a union param matches only members that
+  accept the raw string (strings, ids, string literals, int64 or bytes).
 - `createMCPServer` reports `name` `"convex-mcp"` and `version` `"0.1.0"` in
   `serverInfo` unless you set them; `version` is the MCP server's own version,
   not this package's.
