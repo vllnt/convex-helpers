@@ -6,7 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.1] - 2026-11-30
+
+### Changed
+
+- Internal: the repository roadmap matches the released package (the foundation
+  phase is done, 0.1.0 is published and `./mcp` shipped in it); the repository
+  agent guide says that `./builders` and `./validators` are API-compatible
+  re-implementations of `convex-helpers` (as NOTICE says), instead of "does not
+  clone"; the privacy check gives the same result on macOS as on Linux
+  (unsupported pattern forms are refused instead of silently missing), its
+  scripts run on macOS bash 3.2, and CI fails red on an invalid private-pattern
+  secret line. No effect on the published code.
+
+### Added
+
+- Docs: `docs/API.md` says to use the official `convex-helpers` package for a
+  planned module until it ships.
 
 ### Fixed
 
@@ -17,15 +33,6 @@ and this project adheres to
   decoded parameters itself (for example with `decodeURIComponent`), remove
   that: values are now decoded twice, and one with a literal `%` (sent as
   `100%25`) fails to read.
-- The repository roadmap matches the released package: the foundation phase is
-  done, 0.1.0 is published and `./mcp` shipped in it.
-- The repository agent guide says that `./builders` and `./validators` are
-  API-compatible re-implementations of `convex-helpers` (as NOTICE says),
-  instead of "does not clone", and `docs/API.md` says to use `convex-helpers`
-  until a planned module ships.
-- Privacy check: same result on macOS as on Linux (unsupported pattern forms are
-  refused instead of silently missing); scripts run on macOS bash 3.2; CI fails
-  red on an invalid private-pattern secret line.
 
 ## [0.3.0] - 2026-11-28
 
