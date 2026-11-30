@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `./mcp`: resource URI parameters are percent-decoded before validation, so a
+  resource keyed by text with a space or a non-ASCII character can be read.
+  Before, `docs://café` called the query with `caf%C3%A9`. Text that is not
+  valid percent-encoding is passed as sent, as before.
+
 ## [0.3.0] - 2026-11-28
 
 ### Changed
