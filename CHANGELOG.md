@@ -23,6 +23,9 @@ and this project adheres to
   API-compatible re-implementations of `convex-helpers` (as NOTICE says),
   instead of "does not clone", and `docs/API.md` says to use `convex-helpers`
   until a planned module ships.
+- Privacy check: same result on macOS as on Linux (unsupported pattern forms are
+  refused instead of silently missing); scripts run on macOS bash 3.2; CI fails
+  red on an invalid private-pattern secret line.
 
 ## [0.3.0] - 2026-11-28
 
