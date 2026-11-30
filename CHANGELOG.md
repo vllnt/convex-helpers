@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `./mcp`: resource URI parameters are percent-decoded before validation, so a
+  resource keyed by text with a space or a non-ASCII character can be read.
+  Before, `docs://café` called the query with `caf%C3%A9`. Text that is not
+  valid percent-encoding is passed as sent, as before.
+- The repository roadmap matches the released package: the foundation phase is
+  done, 0.1.0 is published and `./mcp` shipped in it.
+- The repository agent guide says that `./builders` and `./validators` are
+  API-compatible re-implementations of `convex-helpers` (as NOTICE says),
+  instead of "does not clone", and `docs/API.md` says to use `convex-helpers`
+  until a planned module ships.
+
 ## [0.3.0] - 2026-11-28
 
 ### Changed

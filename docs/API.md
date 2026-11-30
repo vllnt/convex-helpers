@@ -202,7 +202,10 @@ authorize inside the backing function. JSON `int64` strings become `bigint`,
 base64 `bytes` strings become `ArrayBuffer`, and native Convex results use
 Convex's lossless tagged JSON encoding.
 
-URI parameters always arrive as strings. Declare each one with `v.string()`,
+URI parameters always arrive as strings. They are percent-decoded first, so
+`docs://hello%20world` and `docs://café` pass `hello world` and `café`; text
+that is not valid percent-encoding (such as a lone `%`) is passed as sent.
+Declare each one with `v.string()`,
 `v.id()`, a string literal (or a union of them), `v.int64()` (converted to
 `bigint`), `v.bytes()` (converted to `ArrayBuffer`), `v.float64()` or
 `v.boolean()`. A `v.float64()` param takes decimal text (an optional `-`,
@@ -468,3 +471,6 @@ the repository, not the package) for milestones and exit criteria.
 
 Also planned for shipped entries: composition helpers for `./builders`, and
 `partial`/`typedV`/`literals` plus a zod bridge for `./validators`.
+
+Until a planned module ships, use the official `convex-helpers` package for it
+(for example relationships, RLS and triggers, as the README says).

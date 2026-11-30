@@ -2,17 +2,19 @@
 
 > The host-`ctx` / pure-function complement of the vllnt Convex component fleet — every cross-cutting Convex boilerplate that needs no sandboxed state, with stateful concerns deferred to components.
 
-**Now:** foundation
-**Last updated:** 2026-06-15
+**Now:** `first-release` and `absorb-convex-mcp` (0.1.0, 0.2.0 and 0.3.0 are published; the open items below remain)
+**Last updated:** 2026-11-30
 
 > **Design (first principles):** a helper may hold only PURE functions or host-`ctx` glue;
 > the instant a capability needs its own sandboxed state (a table, a cron, isolation) it is a
 > **component**, not a helper. So this library is the COMPLEMENT of the component fleet — not a
-> clone of the official `convex-helpers` (a pre-component grab-bag, half of which has since
-> graduated into `@convex-dev/*` components we are required to consume, not rebuild). The edge is
-> the gap-fillers official ignores; stateful concerns are Non-goals (see bottom).
+> wholesale clone of the official `convex-helpers` (a pre-component grab-bag, half of which has
+> since graduated into `@convex-dev/*` components we are required to consume, not rebuild). Where it
+> matches upstream (`./builders`, `./validators` and the planned table-stakes modules) it is an
+> API-compatible re-implementation (see NOTICE). The edge is the gap-fillers official ignores;
+> stateful concerns are Non-goals (see bottom).
 
-## foundation [ACTIVE]
+## foundation [DONE]
 
 **Goal:** Stand up the type-B package at the Universal standard with the function-boundary builder every other primitive composes onto.
 **Exit criteria:** `@vllnt/convex-helpers` builds, lints, and typechecks green at 100% coverage; `./builders` is published; the package is named `@vllnt/convex-helpers` (not the stub `@vllnt/convex`).
@@ -58,23 +60,23 @@
 - [ ] react-tooling.4 Optimistic-update helper that infers from the mutation handler (**beat:** no duplicated server logic)
 - [ ] react-tooling.5 jsdom render tests + `coverage.include` at 100% (backend pulls zero React)
 
-## first-release [PLANNED]
+## first-release [ACTIVE]
 
 **Goal:** Publish `@vllnt/convex-helpers` 0.1.0 with full docs and a real second consumer.
 **Exit criteria:** 0.1.0 on npm via OIDC `publish.yml` (provenance, no `NPM_TOKEN`); README + llms document the host-`ctx`-complement scope and the `@vllnt/logger` boundary; ≥2 real backends consume it end-to-end (Rule of Three).
 
 - [ ] first-release.1 Docs — README + `llms.txt`: the host-`ctx`-complement scope, the `@vllnt/logger` boundary (logging vs tracing), and the component-deferral table
 - [ ] first-release.2 Wire into ≥2 real backends (two host applications) end-to-end
-- [ ] first-release.3 Publish 0.1.0 via the standard OIDC `publish.yml`
+- [x] first-release.3 Publish 0.1.0 via the standard OIDC `publish.yml` (published 2026-09-01; 0.2.0 and 0.3.0 followed)
 
-## absorb-convex-mcp [PLANNED]
+## absorb-convex-mcp [ACTIVE]
 
 **Goal:** Absorb `@vllnt/convex-mcp`'s host-side library surface (expose Convex functions as MCP tools, zero own tables) into this library as a tree-shakeable `./mcp` entry, then deprecate the standalone package and migrate its consumers — it is host-`ctx` glue with no sandboxed state, so by the fleet's own type rules it belongs here, not in a separate repo.
 **Exit criteria:** `./mcp` ships at 100% coverage with feature parity to `convex-mcp` v0.3.1 (`createMCPServer` + `query`/`mutation`/`action`/`resource` typed wrappers, default-deny auth, validator→zod conversion, `onToolCall` lifecycle hook, generic-error masking, cursor pagination + two-phase discovery); `@modelcontextprotocol/sdk` is an **optional** peer dep (backend-only consumers pull zero MCP code); every live `@vllnt/convex-mcp` consumer is repointed to `@vllnt/convex-helpers/mcp` and E2E-green; `convex-mcp` is deprecated read-only (`npm deprecate` + README banner) and the hub `retire-webhook-mcp.3`/`.4` + the Component-Standard Type-C example are reconciled. **Sequenced after `table-stakes.2` (reuses the `./zod` bridge) and after `first-release` — must not block 0.1.0.**
 
-> **Note (2026-06-15):** the owner pulled the build-out (`.2`–`.5`) forward, ahead of the planned
-> sequence. `./mcp` is implemented in-tree at 100% coverage (161 tests) but **unreleased**; the phase
-> stays `[PLANNED]` until consumer migration + deprecation (`.1`, `.6`, `.7`) complete its exit criteria.
+> **Note (2026-11-30):** the owner pulled the build-out (`.2`–`.5`) forward, ahead of the planned
+> sequence, and `./mcp` shipped in 0.1.0 (2026-09-01) at 100% coverage. The phase stays `[ACTIVE]`
+> until consumer migration + deprecation (`.1`, `.6`, `.7`) complete its exit criteria.
 
 - [ ] absorb-convex-mcp.1 Consumer inventory — find every live `@vllnt/convex-mcp` consumer across host repositories; confirm migration is worth it (or that it's zero-consumer, like the webhook retirement)
 - [x] absorb-convex-mcp.2 Port the MCP library surface into `./mcp` — `createMCPServer` + `query`/`mutation`/`action`/`resource` typed wrappers, default-deny auth, validator→zod converter, `onToolCall` lifecycle hook, generic-error masking; `@modelcontextprotocol/sdk` + `zod` as **optional** peer deps, tree-shakeable (done 2026-06-15 — ported verbatim from `@vllnt/convex-mcp`)

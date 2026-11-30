@@ -49,7 +49,7 @@ export function registerResources(
         description,
         mimeType: "application/json",
       },
-      async (uri, parameters: Record<string, unknown>) => {
+      async (uri, parameters: Record<string, string | string[]>) => {
         // Same contract as tools: `_*` keys are reserved for server-injected
         // context and must never come from a caller-controlled URI.
         if (Object.keys(parameters).some(isReservedKey)) {

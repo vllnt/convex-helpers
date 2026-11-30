@@ -65,7 +65,26 @@ function issueText({ message, path }: z.core.$ZodIssue): string {
 }
 
 /**
- * Parses URI params with the resource's schema.
+ * The SDK's URI template match keeps the request URI's percent-encoding
+ * (`new URL()` encodes spaces and non-ASCII), so decode each value, or each
+ * list element, before validation. Text that is not valid percent-encoding is
+ * kept as sent.
+ */
+function decodeParameter(value: string | string[]): string | string[] {
+  return Array.isArray(value) ? value.map(decodeText) : decodeText(value);
+}
+
+function decodeText(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Decodes percent-encoded URI params, then parses them with the resource's
+ * schema.
  *
  * @throws {McpError} `InvalidParams` with the SDK's tool input error format
  *   when the params fail the schema; the text holds only zod messages about
@@ -74,10 +93,16 @@ function issueText({ message, path }: z.core.$ZodIssue): string {
 export function parseResourceParams(
   uriPattern: string,
   schema: undefined | z.ZodTypeAny,
-  parameters: Record<string, unknown>,
+  parameters: Record<string, string | string[]>,
 ): unknown {
-  if (!schema) return parameters;
-  const result = schema.safeParse(parameters);
+  const decoded = Object.fromEntries(
+    Object.entries(parameters).map(([key, value]) => [
+      key,
+      decodeParameter(value),
+    ]),
+  );
+  if (!schema) return decoded;
+  const result = schema.safeParse(decoded);
   if (result.success) return result.data;
   throw new McpError(
     ErrorCode.InvalidParams,

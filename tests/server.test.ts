@@ -517,6 +517,35 @@ describe("resource read", () => {
     return `MCP error -32602: Input validation error: Invalid arguments for resource ${template}: ${message}`;
   }
 
+  it("decodes percent-encoded URI params before validation and dispatch", async () => {
+    const handler = createTestServer({
+      resources: {
+        "docs://{slug}": resource(null, {
+          args: makeValidator("object", { fields: { slug: makeValidator("string") } }),
+        }),
+        "raw://{name}": resource(null),
+        "tagged://{id}{?tags*}": resource(null),
+      },
+    }).handler();
+    const mockClient = await getMockClient();
+    const cases: [string, Record<string, unknown>][] = [
+      ["docs://café", { slug: "café" }],
+      ["docs://hello%20world", { slug: "hello world" }],
+      ["docs://a%2Fb%3Fc", { slug: "a/b?c" }],
+      ["raw://caf%C3%A9", { name: "café" }],
+      ["tagged://1?tags=caf%C3%A9,a%20b", { id: "1", tags: ["café", "a b"] }],
+      // Not valid percent-encoding: kept as sent, as before.
+      ["docs://100%", { slug: "100%" }],
+      ["docs://%E0%A4%A", { slug: "%E0%A4%A" }],
+    ];
+    for (const [uri, args] of cases) {
+      mockClient.query.mockClear();
+      const data = await readResource(handler, uri);
+      expect(data.error).toBeUndefined();
+      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(null, args);
+    }
+  });
+
   it("converts v.float64() URI params from decimal text before dispatch", async () => {
     const handler = createTestServer({
       resources: {
