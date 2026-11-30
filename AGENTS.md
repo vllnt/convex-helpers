@@ -74,9 +74,13 @@ src/
 1. **Type-B helper library (not a sandboxed Convex component)** — runs with the host's `ctx`, can
    touch host tables; the host installs and imports directly. No `defineComponent`, no
    `app.use()`, no own tables.
-2. **Complements — does not clone — the official `convex-helpers` package**; defers all stateful
-   concerns to `@convex-dev/*` or `@vllnt/convex-*` components per the dependency policy. The edge
-   is the gap-fillers official ignores.
+2. **Complements the official `convex-helpers` package; it is not a wholesale clone.**
+   `./builders` and `./validators` are API-compatible re-implementations of its custom-function
+   builders and validator helpers (see NOTICE and the parity tests). The planned table-stakes
+   modules in ROADMAP.md (relationships, RLS, triggers, pagination, HTTP, React) would be
+   API-compatible too; until one ships, use `convex-helpers` for it. Defers all stateful concerns
+   to `@convex-dev/*` or `@vllnt/convex-*` components per the dependency policy. The edge is the
+   gap-fillers official ignores.
 3. **Logging is delegated to `@vllnt/logger`**; this library provides a thin ctx-bound tracing
    wrapper, not its own logger. `./tracing` emits spans + propagates `traceparent` via `@vllnt/logger`
    (logs-first → PostHog/Axiom/Datadog).

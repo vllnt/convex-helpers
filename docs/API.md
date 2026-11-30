@@ -471,3 +471,6 @@ the repository, not the package) for milestones and exit criteria.
 
 Also planned for shipped entries: composition helpers for `./builders`, and
 `partial`/`typedV`/`literals` plus a zod bridge for `./validators`.
+
+Until a planned module ships, use the official `convex-helpers` package for it
+(for example relationships, RLS and triggers, as the README says).
