@@ -33,10 +33,13 @@ and this project adheres to
   decoded parameters itself (for example with `decodeURIComponent`), remove
   that: values are now decoded twice, and one with a literal `%` (sent as
   `100%25`) fails to read.
-- `./mcp`: an exploded list resource parameter (`{ids*}` or `{?tags*}`) with
-  one element is passed as a one-element array. Before, `list://a` passed the
-  string `"a"`, so a resource whose `args` or query declared `v.array(...)`
-  could not read a list of one item. Two or more elements work as before.
+- `./mcp`: an exploded list resource parameter (`{ids*}` or `{?tags*}`) whose
+  `args` field is a `v.array(...)` (or a union with an array member) gets one
+  element as a one-element array. Before, `list://a` passed the string `"a"`
+  and failed validation, so such a resource could not read a list of one item.
+  Two or more elements, starred params of other types and resources without
+  `args` are passed as before; without `args`, one element is still a string,
+  so declare `args` with `v.array(...)` to get a list.
 
 ## [0.3.0] - 2026-11-28
 

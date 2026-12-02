@@ -215,9 +215,13 @@ converted to a finite number; a `v.boolean()` param takes exactly `true` or
 Inside a union or array they are not converted, so a union param such as
 `v.union(v.boolean(), v.literal("auto"))` matches only members that accept the
 raw string (strings, ids, string literals, int64 or bytes). An exploded list
-param (`{ids*}` or `{?tags*}`) arrives as an array of strings, even with one
-element: `list://a` passes `["a"]` and `list://a,b` passes `["a", "b"]`.
-Declare it with `v.array(...)` of one of the types above.
+param (`{ids*}` or `{?tags*}`) whose `args` field is a `v.array(...)` (or a
+union with an array member) arrives as an array, even with one element:
+`list://a` passes `["a"]` and `list://a,b` passes `["a", "b"]`. A starred
+param declared with another type keeps its value as matched (`{id*}` with
+`v.string()` and `one://a` passes `"a"`). Without `args`, one element arrives
+as a string (`list://a` passes `"a"`) and two or more as an array; declare
+`args` with `v.array(...)` to always get a list.
 
 A parameter that fails `args` returns the JSON-RPC error
 `MCP error -32602: Input validation error: Invalid arguments for resource <uri template>: <zod message> at <param>`

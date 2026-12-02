@@ -546,16 +546,31 @@ describe("resource read", () => {
     }
   });
 
-  it("passes an exploded list param with one element as a one-element array", async () => {
+  it("passes a one-element exploded list param as an array when args declares an array", async () => {
+    const strings = makeValidator("array", { element: makeValidator("string") });
     const handler = createTestServer({
       resources: {
         "list://{ids*}": resource(null, {
+          args: makeValidator("object", { fields: { ids: strings } }),
+        }),
+        "tagged://{id}{?tags*}": resource(null, {
           args: makeValidator("object", {
-            fields: { ids: makeValidator("array", { element: makeValidator("string") }) },
+            fields: {
+              id: makeValidator("string"),
+              tags: makeValidator("array", { element: makeValidator("string"), isOptional: "optional" }),
+            },
           }),
         }),
-        "tagged://{id}{?tags*}": resource(null),
-        "pair://{id}{?a,b*}": resource(null),
+        "either://{ids*}": resource(null, {
+          args: makeValidator("object", {
+            fields: { ids: makeValidator("union", { members: [makeValidator("literal", { value: "all" }), strings] }) },
+          }),
+        }),
+        "pair://{id}{?a,b*}": resource(null, {
+          args: makeValidator("object", {
+            fields: { id: makeValidator("string"), a: makeValidator("string"), b: strings },
+          }),
+        }),
       },
     }).handler();
     const mockClient = await getMockClient();
@@ -564,8 +579,38 @@ describe("resource read", () => {
       ["list://a", { ids: ["a"] }],
       ["list://caf%C3%A9", { ids: ["café"] }],
       ["tagged://1?tags=a", { id: "1", tags: ["a"] }],
+      ["either://a", { ids: ["a"] }],
       // Only the starred name is a list; `a` keeps its single string.
       ["pair://1?a=x&b=y", { id: "1", a: "x", b: ["y"] }],
+    ];
+    for (const [uri, args] of cases) {
+      mockClient.query.mockClear();
+      const data = await readResource(handler, uri);
+      expect(data.error).toBeUndefined();
+      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(null, args);
+    }
+  });
+
+  it("keeps a starred param's single value as matched when args does not declare an array, or there are no args", async () => {
+    const stringArgs = (name: string) =>
+      makeValidator("object", { fields: { [name]: makeValidator("string") } });
+    const handler = createTestServer({
+      resources: {
+        "one://{id*}": resource(null, { args: stringArgs("id") }),
+        "file://{+path*}": resource(null, { args: stringArgs("path") }),
+        "ext://x{.ext*}": resource(null, { args: stringArgs("ext") }),
+        "raw://{ids*}": resource(null),
+        "tagged://{id}{?tags*}": resource(null),
+      },
+    }).handler();
+    const mockClient = await getMockClient();
+    const cases: [string, Record<string, unknown>][] = [
+      ["one://a", { id: "a" }],
+      ["file://a/b", { path: "a/b" }],
+      ["ext://x.md", { ext: "md" }],
+      ["raw://a", { ids: "a" }],
+      ["raw://a,b", { ids: ["a", "b"] }],
+      ["tagged://1?tags=a", { id: "1", tags: "a" }],
     ];
     for (const [uri, args] of cases) {
       mockClient.query.mockClear();
