@@ -89,7 +89,8 @@ export function explodedParameterNames(uriPattern: string): Set<string> {
   const names = new Set<string>();
   for (const [, expression = ""] of uriPattern.matchAll(/\{([^}]*)\}/gu)) {
     for (const part of expression.replace(/^[#&+./?]/u, "").split(",")) {
-      if (part.trim().endsWith("*")) names.add(part.replace("*", "").trim());
+      const name = part.trim();
+      if (name.endsWith("*")) names.add(name.slice(0, -1).trim());
     }
   }
   return names;

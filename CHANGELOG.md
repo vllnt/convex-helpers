@@ -18,6 +18,9 @@ and this project adheres to
   (unsupported pattern forms are refused instead of silently missing), its
   scripts run on macOS bash 3.2, and CI fails red on an invalid private-pattern
   secret line. No effect on the published code.
+- Internal: reading a URI template's exploded variable names (`{ids*}`) now
+  drops only the trailing `*` instead of the first `*` anywhere in the part
+  (flagged by code scanning). Valid templates give the same names.
 
 ### Added
 
