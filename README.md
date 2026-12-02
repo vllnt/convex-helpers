@@ -369,11 +369,13 @@ run time. The `./identity` errors are `ConvexError`s: the code is in
   `true` or `false`; both are converted before the query runs. Inside a union
   or array they are not converted, so a union param matches only members that
   accept the raw string (strings, ids, string literals, int64 or bytes). An
-  exploded list param (`{ids*}`, `{?tags*}`) whose `args` field is a
-  `v.array(...)` (or a union with one) arrives as an array, even with one
-  element (`list://a` passes `["a"]`). Without `args`, one element arrives as
-  a string (`"a"`) and two or more as an array; declare `args` with
-  `v.array(...)` to always get a list.
+  exploded list param (`{ids*}`, `{?tags*}`) with one element arrives as a
+  one-element array when its `args` field rejects the string but accepts the
+  array: always for a `v.array(...)` field (`list://a` passes `["a"]`), and
+  for a union only when no other member takes the string
+  (`v.union(v.literal("all"), v.array(v.string()))` passes `"all"` as is).
+  Without `args`, one element arrives as a string (`"a"`) and two or more as an
+  array; declare `args` with `v.array(...)` to always get a list.
 - `createMCPServer` reports `name` `"convex-mcp"` and `version` `"0.1.0"` in
   `serverInfo` unless you set them; `version` is the MCP server's own version,
   not this package's.

@@ -215,12 +215,14 @@ converted to a finite number; a `v.boolean()` param takes exactly `true` or
 Inside a union or array they are not converted, so a union param such as
 `v.union(v.boolean(), v.literal("auto"))` matches only members that accept the
 raw string (strings, ids, string literals, int64 or bytes). An exploded list
-param (`{ids*}` or `{?tags*}`) whose `args` field is a `v.array(...)` (or a
-union with an array member) arrives as an array, even with one element:
-`list://a` passes `["a"]` and `list://a,b` passes `["a", "b"]`. A starred
-param declared with another type keeps its value as matched (`{id*}` with
-`v.string()` and `one://a` passes `"a"`). Without `args`, one element arrives
-as a string (`list://a` passes `"a"`) and two or more as an array; declare
+param (`{ids*}` or `{?tags*}`) gets two or more elements as an array. One
+element is wrapped in a one-element array only when its `args` field rejects
+the string and accepts the array, so with a `v.array(...)` field `list://a`
+passes `["a"]`. A value that already matches is kept as matched: with
+`v.union(v.literal("all"), v.array(v.string()))`, `either://all` passes
+`"all"` and `either://a` passes `["a"]`; with `v.union(v.string(),
+v.array(v.string()))` or `v.string()`, one element stays a string. Without
+`args`, one element arrives as a string (`list://a` passes `"a"`); declare
 `args` with `v.array(...)` to always get a list.
 
 A parameter that fails `args` returns the JSON-RPC error

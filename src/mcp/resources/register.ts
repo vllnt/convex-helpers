@@ -6,7 +6,7 @@ import { isReservedKey } from "../tools/register.js";
 import type { ConvexClient } from "../types.js";
 
 import {
-  listParameterNames,
+  explodedParameterNames,
   parseResourceParams,
   resourceArgsToZod,
 } from "./params.js";
@@ -15,7 +15,7 @@ import type { ResourceDef } from "./types.js";
 type PreparedResource = {
   argsSchema: ReturnType<typeof resourceArgsToZod> | undefined;
   description: string | undefined;
-  lists: Set<string>;
+  exploded: Set<string>;
   resourceDef: ResourceDef;
   template: ResourceTemplate;
   uriPattern: string;
@@ -29,7 +29,7 @@ export function prepareResources(
       ? resourceArgsToZod(resourceDef.args)
       : undefined,
     description: resourceDef.description,
-    lists: listParameterNames(uriPattern, resourceDef.args),
+    exploded: explodedParameterNames(uriPattern),
     resourceDef,
     template: new ResourceTemplate(uriPattern, { list: undefined }),
     uriPattern,
@@ -44,7 +44,7 @@ export function registerResources(
   for (const {
     argsSchema,
     description,
-    lists,
+    exploded,
     resourceDef,
     template,
     uriPattern,
@@ -67,7 +67,7 @@ export function registerResources(
           uriPattern,
           argsSchema,
           parameters,
-          lists,
+          exploded,
         );
         try {
           const result = await client.query(

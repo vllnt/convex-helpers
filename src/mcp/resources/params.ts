@@ -82,45 +82,40 @@ function decodeText(text: string): string {
   }
 }
 
-// An array, or a union with an array member. An optional field has the same
-// kind, with `isOptional` set. A union without members is refused earlier, by
-// `resourceArgsToZod`.
-function acceptsArray(validator: ConvexValidator): boolean {
-  if (validator.kind === "array") return true;
-  return (
-    validator.kind === "union" && validator.members?.some(acceptsArray) === true
-  );
-}
-
 /**
- * Names of the template's exploded variables (`{ids*}`, `{?tags*}`) whose
- * `args` field accepts an array. The SDK's match returns a list only when the
- * value has a comma, so one element arrives as a plain string; these names get
- * it as a one-element list. Without `args`, or for a field that takes a
- * string, the value is kept as matched.
+ * Names of the template's exploded variables (`{ids*}`, `{?tags*}`).
  */
-export function listParameterNames(
-  uriPattern: string,
-  argumentsValidator: ConvexValidator | undefined,
-): Set<string> {
-  const fields = argumentsValidator?.fields ?? {};
+export function explodedParameterNames(uriPattern: string): Set<string> {
   const names = new Set<string>();
   for (const [, expression = ""] of uriPattern.matchAll(/\{([^}]*)\}/gu)) {
     for (const part of expression.replace(/^[#&+./?]/u, "").split(",")) {
-      const name = part.replace("*", "").trim();
-      const field = Object.hasOwn(fields, name) ? fields[name] : undefined;
-      if (part.trim().endsWith("*") && field && acceptsArray(field)) {
-        names.add(name);
-      }
+      if (part.trim().endsWith("*")) names.add(part.replace("*", "").trim());
     }
   }
   return names;
 }
 
 /**
- * Decodes percent-encoded URI params, wraps a single value of a list param
- * (see `listParameterNames`) in a one-element list, then parses them with the
- * resource's schema.
+ * The SDK's match returns a list for an exploded variable only when the value
+ * has a comma, so one element arrives as a string. Wrap it only when the
+ * field rejects the string and accepts a one-element list; a value that
+ * already matches is kept as matched.
+ */
+function listOrValue(
+  field: undefined | z.ZodTypeAny,
+  value: string | string[],
+): string | string[] {
+  if (!field || typeof value !== "string" || field.safeParse(value).success) {
+    return value;
+  }
+  return field.safeParse([value]).success ? [value] : value;
+}
+
+/**
+ * Decodes percent-encoded URI params, wraps a single value of an exploded
+ * variable in a one-element list when only the list matches its `args` field
+ * (see `listOrValue`), then parses them with the resource's schema. Without
+ * `args`, values are kept as matched.
  *
  * @throws {McpError} `InvalidParams` with the SDK's tool input error format
  *   when the params fail the schema; the text holds only zod messages about
@@ -128,17 +123,18 @@ export function listParameterNames(
  */
 export function parseResourceParams(
   uriPattern: string,
-  schema: undefined | z.ZodTypeAny,
+  schema: ReturnType<typeof resourceArgsToZod> | undefined,
   parameters: Record<string, string | string[]>,
-  lists: ReadonlySet<string>,
+  exploded: ReadonlySet<string>,
 ): unknown {
   const decoded = Object.fromEntries(
-    Object.entries(parameters).map(([key, value]) => [
-      key,
-      decodeParameter(
-        lists.has(key) && typeof value === "string" ? [value] : value,
-      ),
-    ]),
+    Object.entries(parameters).map(([key, value]) => {
+      const field =
+        schema && exploded.has(key) && Object.hasOwn(schema.shape, key)
+          ? schema.shape[key]
+          : undefined;
+      return [key, listOrValue(field, decodeParameter(value))];
+    }),
   );
   if (!schema) return decoded;
   const result = schema.safeParse(decoded);
