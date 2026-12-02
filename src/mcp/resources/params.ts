@@ -83,8 +83,39 @@ function decodeText(text: string): string {
 }
 
 /**
- * Decodes percent-encoded URI params, then parses them with the resource's
- * schema.
+ * Names of the template's exploded variables (`{ids*}`, `{?tags*}`).
+ */
+export function explodedParameterNames(uriPattern: string): Set<string> {
+  const names = new Set<string>();
+  for (const [, expression = ""] of uriPattern.matchAll(/\{([^}]*)\}/gu)) {
+    for (const part of expression.replace(/^[#&+./?]/u, "").split(",")) {
+      if (part.trim().endsWith("*")) names.add(part.replace("*", "").trim());
+    }
+  }
+  return names;
+}
+
+/**
+ * The SDK's match returns a list for an exploded variable only when the value
+ * has a comma, so one element arrives as a string. Wrap it only when the
+ * field rejects the string and accepts a one-element list; a value that
+ * already matches is kept as matched.
+ */
+function listOrValue(
+  field: undefined | z.ZodTypeAny,
+  value: string | string[],
+): string | string[] {
+  if (!field || typeof value !== "string" || field.safeParse(value).success) {
+    return value;
+  }
+  return field.safeParse([value]).success ? [value] : value;
+}
+
+/**
+ * Decodes percent-encoded URI params, wraps a single value of an exploded
+ * variable in a one-element list when only the list matches its `args` field
+ * (see `listOrValue`), then parses them with the resource's schema. Without
+ * `args`, values are kept as matched.
  *
  * @throws {McpError} `InvalidParams` with the SDK's tool input error format
  *   when the params fail the schema; the text holds only zod messages about
@@ -92,14 +123,18 @@ function decodeText(text: string): string {
  */
 export function parseResourceParams(
   uriPattern: string,
-  schema: undefined | z.ZodTypeAny,
+  schema: ReturnType<typeof resourceArgsToZod> | undefined,
   parameters: Record<string, string | string[]>,
+  exploded: ReadonlySet<string>,
 ): unknown {
   const decoded = Object.fromEntries(
-    Object.entries(parameters).map(([key, value]) => [
-      key,
-      decodeParameter(value),
-    ]),
+    Object.entries(parameters).map(([key, value]) => {
+      const field =
+        schema && exploded.has(key) && Object.hasOwn(schema.shape, key)
+          ? schema.shape[key]
+          : undefined;
+      return [key, listOrValue(field, decodeParameter(value))];
+    }),
   );
   if (!schema) return decoded;
   const result = schema.safeParse(decoded);

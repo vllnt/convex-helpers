@@ -214,7 +214,16 @@ converted to a finite number; a `v.boolean()` param takes exactly `true` or
 `false` and is converted to a boolean. Optional fields are converted too.
 Inside a union or array they are not converted, so a union param such as
 `v.union(v.boolean(), v.literal("auto"))` matches only members that accept the
-raw string (strings, ids, string literals, int64 or bytes).
+raw string (strings, ids, string literals, int64 or bytes). An exploded list
+param (`{ids*}` or `{?tags*}`) gets two or more elements as an array. One
+element is wrapped in a one-element array only when its `args` field rejects
+the string and accepts the array, so with a `v.array(...)` field `list://a`
+passes `["a"]`. A value that already matches is kept as matched: with
+`v.union(v.literal("all"), v.array(v.string()))`, `either://all` passes
+`"all"` and `either://a` passes `["a"]`; with `v.union(v.string(),
+v.array(v.string()))` or `v.string()`, one element stays a string. Without
+`args`, one element arrives as a string (`list://a` passes `"a"`); declare
+`args` with `v.array(...)` to always get a list.
 
 A parameter that fails `args` returns the JSON-RPC error
 `MCP error -32602: Input validation error: Invalid arguments for resource <uri template>: <zod message> at <param>`
