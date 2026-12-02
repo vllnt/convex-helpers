@@ -546,6 +546,35 @@ describe("resource read", () => {
     }
   });
 
+  it("passes an exploded list param with one element as a one-element array", async () => {
+    const handler = createTestServer({
+      resources: {
+        "list://{ids*}": resource(null, {
+          args: makeValidator("object", {
+            fields: { ids: makeValidator("array", { element: makeValidator("string") }) },
+          }),
+        }),
+        "tagged://{id}{?tags*}": resource(null),
+        "pair://{id}{?a,b*}": resource(null),
+      },
+    }).handler();
+    const mockClient = await getMockClient();
+    const cases: [string, Record<string, unknown>][] = [
+      ["list://a,b", { ids: ["a", "b"] }],
+      ["list://a", { ids: ["a"] }],
+      ["list://caf%C3%A9", { ids: ["café"] }],
+      ["tagged://1?tags=a", { id: "1", tags: ["a"] }],
+      // Only the starred name is a list; `a` keeps its single string.
+      ["pair://1?a=x&b=y", { id: "1", a: "x", b: ["y"] }],
+    ];
+    for (const [uri, args] of cases) {
+      mockClient.query.mockClear();
+      const data = await readResource(handler, uri);
+      expect(data.error).toBeUndefined();
+      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(null, args);
+    }
+  });
+
   it("converts v.float64() URI params from decimal text before dispatch", async () => {
     const handler = createTestServer({
       resources: {

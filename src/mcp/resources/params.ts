@@ -83,7 +83,23 @@ function decodeText(text: string): string {
 }
 
 /**
- * Decodes percent-encoded URI params, then parses them with the resource's
+ * Names of the template's exploded variables (`{ids*}`, `{?tags*}`), which
+ * take a list. The SDK's match returns a list only when the value has a comma,
+ * so one element arrives as a plain string.
+ */
+export function explodedParameterNames(uriPattern: string): Set<string> {
+  const names = new Set<string>();
+  for (const [, expression = ""] of uriPattern.matchAll(/\{([^}]*)\}/gu)) {
+    for (const name of expression.replace(/^[#&+./?]/u, "").split(",")) {
+      if (name.trim().endsWith("*")) names.add(name.replace("*", "").trim());
+    }
+  }
+  return names;
+}
+
+/**
+ * Decodes percent-encoded URI params, wraps a single value of an exploded
+ * variable in a one-element list, then parses them with the resource's
  * schema.
  *
  * @throws {McpError} `InvalidParams` with the SDK's tool input error format
@@ -94,11 +110,14 @@ export function parseResourceParams(
   uriPattern: string,
   schema: undefined | z.ZodTypeAny,
   parameters: Record<string, string | string[]>,
+  exploded: ReadonlySet<string>,
 ): unknown {
   const decoded = Object.fromEntries(
     Object.entries(parameters).map(([key, value]) => [
       key,
-      decodeParameter(value),
+      decodeParameter(
+        exploded.has(key) && typeof value === "string" ? [value] : value,
+      ),
     ]),
   );
   if (!schema) return decoded;
