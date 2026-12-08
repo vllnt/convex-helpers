@@ -1,14 +1,17 @@
 // Run with an isolated HOME and CONVEX_AGENT_MODE=anonymous. Local only.
+import { spawnSync } from "node:child_process";
+import console from "node:console";
 import {
-  mkdtempSync,
-  writeFileSync,
   copyFileSync,
   mkdirSync,
+  mkdtempSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import process from "node:process";
+
 const root = resolve(".");
 const directory = mkdtempSync(join(tmpdir(), "helpers-identity-local-"));
 mkdirSync(join(directory, "convex"));
@@ -37,7 +40,7 @@ writeFileSync(
   join(directory, "verify.mjs"),
   `import assert from 'node:assert/strict'; import {ConvexHttpClient} from 'convex/browser'; const clients=Array.from({length:16},()=>new ConvexHttpClient('http://127.0.0.1:3340')); const ids=await Promise.all(clients.map(c=>c.mutation('proof:bootstrap',{}))); assert.equal(new Set(ids).size,1); assert.equal(await clients[0].query('proof:count',{}),1); console.log('PASS: 16 concurrent real-backend indexed bootstrap mutations, one row. Identity injection is synthetic; not Better Auth login proof.');`,
 );
-console.log(`Local fixture: ${directory}`);
+console.info(`Local fixture: ${directory}`);
 const result = spawnSync(
   process.execPath,
   [
@@ -55,14 +58,14 @@ const result = spawnSync(
   ],
   {
     cwd: directory,
-    stdio: "inherit",
-    env: {
+    env: Object.fromEntries([
       // Drop the caller's CONVEX_* target and credential variables.
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(([name]) => !name.startsWith("CONVEX_")),
+      ...Object.entries(process.env).filter(
+        ([name]) => !name.startsWith("CONVEX_"),
       ),
-      CONVEX_AGENT_MODE: "anonymous",
-    },
+      ["CONVEX_AGENT_MODE", "anonymous"],
+    ]),
+    stdio: "inherit",
   },
 );
 process.exitCode = result.status ?? 1;

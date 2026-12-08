@@ -18,11 +18,12 @@ export type ConvexValidator = {
  * generic that cannot be expressed without importing convex internals.
  */
 export type ConvexClient = {
-  /* eslint-disable @typescript-eslint/no-explicit-any */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- published ConvexClient signature in dist/mcp/types.d.ts keeps any
   action(functionRef: any, ...arguments_: any[]): Promise<any>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- published ConvexClient signature in dist/mcp/types.d.ts keeps any
   mutation(functionRef: any, ...arguments_: any[]): Promise<any>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- published ConvexClient signature in dist/mcp/types.d.ts keeps any
   query(functionRef: any, ...arguments_: any[]): Promise<any>;
-  /* eslint-enable @typescript-eslint/no-explicit-any */
 };
 
 /**
@@ -38,10 +39,13 @@ export type AuthConfig = {
 };
 
 import type { PaginationConfig } from "./pagination/types.js";
+// eslint-disable-next-line unicorn/prevent-abbreviations -- published type name exported from ./mcp; renaming would change the API
 import type { ResourceDef } from "./resources/types.js";
-import type { LifecycleHooks, ToolDef } from "./tools/types.js";
-
-export type { PaginationConfig, ResourceDef, ToolDef };
+import type {
+  LifecycleHooks,
+  // eslint-disable-next-line unicorn/prevent-abbreviations -- published type name exported from ./mcp; renaming would change the API
+  ToolDef,
+} from "./tools/types.js";
 
 /** Options for `createMCPServer`: auth (required), tools, resources, Convex target, hooks and pagination. */
 export type ServerConfig = {
@@ -61,15 +65,23 @@ export type ServerConfig = {
 /** The value `createMCPServer` returns; `handler()` gives the `GET` and `POST` Web request handlers. */
 export type ConvexMCPServer = {
   handler: () => {
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- published ConvexMCPServer member named after the HTTP method
     GET: (request: Request) => Promise<Response>;
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- published ConvexMCPServer member named after the HTTP method
     POST: (request: Request) => Promise<Response>;
   };
 };
 
-export { type ToolPage, type ToolSummary } from "./pagination/types.js";
+export {
+  type PaginationConfig,
+  type ToolPage,
+  type ToolSummary,
+} from "./pagination/types.js";
+export { type ResourceDef } from "./resources/types.js";
 export {
   type CallContext,
   type FunctionType,
   type LifecycleHooks,
   type OnCallResult,
+  type ToolDef,
 } from "./tools/types.js";

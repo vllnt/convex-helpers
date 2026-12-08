@@ -1,5 +1,6 @@
 import type { ConvexValidator } from "../types.js";
 
+// eslint-disable-next-line unicorn/prevent-abbreviations -- published type name exported from ./mcp; renaming would change the API
 import type { ResourceDef } from "./types.js";
 
 type ResourceOptions = {
@@ -7,6 +8,7 @@ type ResourceOptions = {
   description?: string;
 };
 
+// eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published .d.ts, whose text this change keeps as is
 /**
  * Exposes a Convex query as an MCP resource. Resources run no lifecycle hooks:
  * authorize inside the query.
@@ -20,8 +22,10 @@ export function resource(
   options: ResourceOptions = {},
 ): ResourceDef {
   return {
-    args: options.args,
-    description: options.description,
+    ...(options.args === undefined ? {} : { args: options.args }),
+    ...(options.description === undefined
+      ? {}
+      : { description: options.description }),
     ref,
   };
 }

@@ -20,7 +20,7 @@ describe("bounded policy callbacks", () => {
       const result = policyCallback(
         () =>
           new Promise<never>(() => {
-            /* Deliberately unsettled host callback. */
+            /* A host callback that never settles, on purpose. */
           }),
       ).finally(() => {
         settled = true;

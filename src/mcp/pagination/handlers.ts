@@ -47,12 +47,21 @@ export function getOriginalToolsList(mcpServer: McpServer): ToolListFn {
   };
 }
 
+/** How tool lists are paged: the full list, the page size and the cursor signing secret. */
+export type ToolPager = {
+  getAllTools: ToolListFn;
+  pageSize: number;
+  secret: string;
+};
+
 async function paginateTools<T extends object>(
   tools: T[],
-  method: string,
-  pageSize: number,
   cursor: string,
-  secret: string,
+  {
+    method,
+    pageSize,
+    secret,
+  }: { method: string; pageSize: number; secret: string },
 ): Promise<ToolPage<T> | { error: string }> {
   let offset = 0;
 
@@ -73,14 +82,27 @@ async function paginateTools<T extends object>(
     ? await encodeCursor(method, offset + pageSize, secret)
     : undefined;
 
-  return { nextCursor, tools: page };
+  return {
+    ...(nextCursor === undefined ? {} : { nextCursor }),
+    tools: page,
+  };
+}
+
+async function pageOrThrow<T extends object>(
+  tools: T[],
+  cursor: string,
+  options: { method: string; pageSize: number; secret: string },
+): Promise<ToolPage<T>> {
+  const result = await paginateTools(tools, cursor, options);
+  if ("error" in result) {
+    throw new McpError(ErrorCode.InvalidParams, result.error);
+  }
+  return result;
 }
 
 export function registerPaginationHandlers(
   mcpServer: McpServer,
-  getAllTools: ToolListFn,
-  pageSize: number,
-  secret: string,
+  { getAllTools, pageSize, secret }: ToolPager,
 ): void {
   mcpServer.server.setRequestHandler(
     ListToolsRequestSchema,
@@ -92,26 +114,19 @@ export function registerPaginationHandlers(
         return { tools: allTools };
       }
 
-      const result = await paginateTools(
-        allTools,
-        "tools/list",
+      const result = await pageOrThrow(allTools, cursor, {
+        method: "tools/list",
         pageSize,
-        cursor,
         secret,
-      );
-      if ("error" in result) {
-        throw new McpError(ErrorCode.InvalidParams, result.error);
-      }
+      });
       return { nextCursor: result.nextCursor, tools: result.tools };
     },
   );
 }
 
-export function registerTwoPhaseHandlers(
+function registerSummaryHandler(
   mcpServer: McpServer,
-  getAllTools: ToolListFn,
-  pageSize: number,
-  secret: string,
+  { getAllTools, pageSize, secret }: ToolPager,
 ): void {
   const listSummarySchema = z.object({
     method: z.literal("tools/list_summary"),
@@ -131,19 +146,19 @@ export function registerTwoPhaseHandlers(
       return { tools: summaries };
     }
 
-    const result = await paginateTools(
-      summaries,
-      "tools/list_summary",
+    const result = await pageOrThrow(summaries, cursor, {
+      method: "tools/list_summary",
       pageSize,
-      cursor,
       secret,
-    );
-    if ("error" in result) {
-      throw new McpError(ErrorCode.InvalidParams, result.error);
-    }
+    });
     return { nextCursor: result.nextCursor, tools: result.tools };
   });
+}
 
+function registerDescribeHandler(
+  mcpServer: McpServer,
+  getAllTools: ToolListFn,
+): void {
   const describeSchema = z.object({
     method: z.literal("tools/describe"),
     params: z.object({ name: z.string().optional() }).optional(),
@@ -169,4 +184,12 @@ export function registerTwoPhaseHandlers(
 
     return { tool };
   });
+}
+
+export function registerTwoPhaseHandlers(
+  mcpServer: McpServer,
+  pager: ToolPager,
+): void {
+  registerSummaryHandler(mcpServer, pager);
+  registerDescribeHandler(mcpServer, pager.getAllTools);
 }

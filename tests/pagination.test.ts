@@ -1,57 +1,72 @@
 import { describe, expect, it, vi } from "vitest";
+
 import { decodeCursor, encodeCursor } from "../src/mcp/pagination/cursor.js";
 import { createMCPServer } from "../src/mcp/server.js";
 import { query } from "../src/mcp/tools/helpers.js";
+import type { ConvexMCPServer } from "../src/mcp/types.js";
+
+import { makeValidator, parseSSEResponse } from "./mcp-helpers.js";
+
+/** Placeholder Convex function reference; the mock client ignores it. */
+const functionRef = "test:function";
 
 const MOCK_CONVEX_URL = "https://test-deployment.convex.cloud";
 
-function makeValidator(kind: string, extra: Record<string, unknown> = {}): any {
-  return { kind, isOptional: "required", ...extra };
-}
-
 vi.mock("convex/browser", () => {
   const mockClient = {
-    query: vi.fn().mockResolvedValue(null),
-    mutation: vi.fn().mockResolvedValue(null),
-    action: vi.fn().mockResolvedValue(null),
+    action: vi.fn(),
+    mutation: vi.fn(),
+    query: vi.fn(),
     setAuth: vi.fn(),
   };
   return {
-    ConvexHttpClient: vi.fn(function MockConvexHttpClient() {
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- a vi.mock factory returns the module export by its name, ConvexHttpClient
+    ConvexHttpClient: vi.fn(function mockConvexHttpClient() {
       return mockClient;
     }),
-    __mockClient: mockClient,
+    mockClient,
   };
 });
 
-function mcpRequest(method: string, params: Record<string, unknown> = {}, id: number = 1) {
+function mcpRequest(
+  method: string,
+  parameters: Record<string, unknown> = {},
+  id = 1,
+) {
   return new Request("http://localhost/mcp", {
-    method: "POST",
+    body: JSON.stringify({ id, jsonrpc: "2.0", method, params: parameters }),
     headers: {
+      accept: "application/json, text/event-stream",
+      authorization: "Bearer test-key",
       "Content-Type": "application/json",
-      "Accept": "application/json, text/event-stream",
-      "Authorization": "Bearer test-key",
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    method: "POST",
   });
 }
 
-async function parseSSEResponse(response: Response): Promise<any> {
-  const text = await response.text();
-  const dataLine = text.split("\n").find((line) => line.startsWith("data: "));
-  if (!dataLine) throw new Error(`No data line in SSE response: ${text}`);
-  return JSON.parse(dataLine.slice(6));
+function createTools(count: number): Record<string, ReturnType<typeof query>> {
+  return Object.fromEntries(
+    Array.from({ length: count }, (_, offset) => {
+      const index = offset + 1;
+      return [
+        `tool_${String(index)}`,
+        query(functionRef, {
+          args: makeValidator("object", { fields: {} }),
+          description: `Tool ${String(index)} description`,
+        }),
+      ];
+    }),
+  );
 }
 
-function createTools(count: number): Record<string, any> {
-  const tools: Record<string, any> = {};
-  for (let i = 1; i <= count; i++) {
-    tools[`tool_${i}`] = query(null, {
-      args: makeValidator("object", { fields: {} }),
-      description: `Tool ${i} description`,
-    });
-  }
-  return tools;
+/** Lists one page from `cursor` and returns the page's `nextCursor`. */
+async function nextCursorFrom(
+  handler: ReturnType<ConvexMCPServer["handler"]>,
+  cursor: string,
+): Promise<string> {
+  const response = await handler.POST(mcpRequest("tools/list", { cursor }));
+  const page = await parseSSEResponse(response);
+  return page.result.nextCursor;
 }
 
 function createPaginatedServer(
@@ -60,10 +75,10 @@ function createPaginatedServer(
   twoPhaseDiscovery = false,
 ) {
   return createMCPServer({
-    auth: { validate: async () => true },
+    auth: { validate: () => Promise.resolve(true) },
     convexUrl: MOCK_CONVEX_URL,
-    tools: createTools(toolCount),
     pagination: { pageSize, twoPhaseDiscovery },
+    tools: createTools(toolCount),
   });
 }
 
@@ -82,7 +97,9 @@ describe("Pagination", () => {
     it("AC-1: returns first page with nextCursor when cursor='' (pagination start)", async () => {
       const server = createPaginatedServer(5, 2);
       const handler = server.handler();
-      const response = await handler.POST(mcpRequest("tools/list", { cursor: "" }));
+      const response = await handler.POST(
+        mcpRequest("tools/list", { cursor: "" }),
+      );
       const data = await parseSSEResponse(response);
 
       expect(data.result.tools).toHaveLength(2);
@@ -96,11 +113,15 @@ describe("Pagination", () => {
       const server = createPaginatedServer(5, 2);
       const handler = server.handler();
 
-      const page1Response = await handler.POST(mcpRequest("tools/list", { cursor: "" }));
+      const page1Response = await handler.POST(
+        mcpRequest("tools/list", { cursor: "" }),
+      );
       const page1 = await parseSSEResponse(page1Response);
       const cursor = page1.result.nextCursor;
 
-      const page2Response = await handler.POST(mcpRequest("tools/list", { cursor }));
+      const page2Response = await handler.POST(
+        mcpRequest("tools/list", { cursor }),
+      );
       const page2 = await parseSSEResponse(page2Response);
 
       expect(page2.result.tools).toHaveLength(2);
@@ -113,17 +134,14 @@ describe("Pagination", () => {
       const server = createPaginatedServer(5, 2);
       const handler = server.handler();
 
-      // Get through all pages
-      let cursor = "";
-      let page: any;
-      for (let i = 0; i < 2; i++) {
-        const response = await handler.POST(mcpRequest("tools/list", { cursor }));
-        page = await parseSSEResponse(response);
-        cursor = page.result.nextCursor;
-      }
+      // Get through the first two pages
+      const secondCursor = await nextCursorFrom(handler, "");
+      const cursor = await nextCursorFrom(handler, secondCursor);
 
       // Third page (last)
-      const lastResponse = await handler.POST(mcpRequest("tools/list", { cursor }));
+      const lastResponse = await handler.POST(
+        mcpRequest("tools/list", { cursor }),
+      );
       const lastPage = await parseSSEResponse(lastResponse);
 
       expect(lastPage.result.tools).toHaveLength(1);
@@ -133,7 +151,7 @@ describe("Pagination", () => {
 
     it("AC-4: returns all tools with no pagination config (backwards compat)", async () => {
       const server = createMCPServer({
-        auth: { validate: async () => true },
+        auth: { validate: () => Promise.resolve(true) },
         convexUrl: MOCK_CONVEX_URL,
         tools: createTools(5),
       });
@@ -158,11 +176,13 @@ describe("Pagination", () => {
     it("AC-E1: invalid cursor returns -32602 error", async () => {
       const server = createPaginatedServer(5, 2);
       const handler = server.handler();
-      const response = await handler.POST(mcpRequest("tools/list", { cursor: "garbage" }));
+      const response = await handler.POST(
+        mcpRequest("tools/list", { cursor: "garbage" }),
+      );
       const data = await parseSSEResponse(response);
 
       expect(data.error).toBeDefined();
-      expect(data.error.code).toBe(-32602);
+      expect(data.error.code).toBe(-32_602);
       expect(data.error.message).toContain("invalid or expired cursor");
     });
 
@@ -170,10 +190,12 @@ describe("Pagination", () => {
       const server = createPaginatedServer(3, 2);
       const handler = server.handler();
 
-      const response = await handler.POST(mcpRequest("tools/call", {
-        name: "tool_1",
-        arguments: {},
-      }));
+      const response = await handler.POST(
+        mcpRequest("tools/call", {
+          arguments: {},
+          name: "tool_1",
+        }),
+      );
       const data = await parseSSEResponse(response);
 
       expect(data.result).toBeDefined();
@@ -184,10 +206,10 @@ describe("Pagination", () => {
   describe("edge cases", () => {
     it("EC1: zero tools returns empty array, no cursor", async () => {
       const server = createMCPServer({
-        auth: { validate: async () => true },
+        auth: { validate: () => Promise.resolve(true) },
         convexUrl: MOCK_CONVEX_URL,
-        tools: {},
         pagination: { pageSize: 10 },
+        tools: {},
       });
       const handler = server.handler();
       // Zero tools = tools capability not registered, tools/list returns empty
@@ -196,13 +218,15 @@ describe("Pagination", () => {
 
       // SDK returns -32601 for tools/list when no tools capability
       expect(data.error).toBeDefined();
-      expect(data.error.code).toBe(-32601);
+      expect(data.error.code).toBe(-32_601);
     });
 
     it("EC2: tool count < pageSize returns single page, no cursor", async () => {
       const server = createPaginatedServer(3, 10);
       const handler = server.handler();
-      const response = await handler.POST(mcpRequest("tools/list", { cursor: "" }));
+      const response = await handler.POST(
+        mcpRequest("tools/list", { cursor: "" }),
+      );
       const data = await parseSSEResponse(response);
 
       expect(data.result.tools).toHaveLength(3);
@@ -212,7 +236,9 @@ describe("Pagination", () => {
     it("EC3: tool count == pageSize returns single full page, no cursor", async () => {
       const server = createPaginatedServer(5, 5);
       const handler = server.handler();
-      const response = await handler.POST(mcpRequest("tools/list", { cursor: "" }));
+      const response = await handler.POST(
+        mcpRequest("tools/list", { cursor: "" }),
+      );
       const data = await parseSSEResponse(response);
 
       expect(data.result.tools).toHaveLength(5);
@@ -223,35 +249,46 @@ describe("Pagination", () => {
       const server = createPaginatedServer(5, 2);
       const handler = server.handler();
 
-      const response1 = await handler.POST(mcpRequest("tools/list", { cursor: "" }));
+      const response1 = await handler.POST(
+        mcpRequest("tools/list", { cursor: "" }),
+      );
       const data1 = await parseSSEResponse(response1);
       const cursor = data1.result.nextCursor;
 
-      const response2 = await handler.POST(mcpRequest("tools/list", { cursor }));
+      const response2 = await handler.POST(
+        mcpRequest("tools/list", { cursor }),
+      );
       const page2a = await parseSSEResponse(response2);
 
-      const response3 = await handler.POST(mcpRequest("tools/list", { cursor }));
+      const response3 = await handler.POST(
+        mcpRequest("tools/list", { cursor }),
+      );
       const page2b = await parseSSEResponse(response3);
 
-      expect(page2a.result.tools.map((t: any) => t.name))
-        .toEqual(page2b.result.tools.map((t: any) => t.name));
+      expect(page2a.result.tools.map((t) => t.name)).toEqual(
+        page2b.result.tools.map((t) => t.name),
+      );
     });
 
     it("FH-1: tampered cursor is rejected", async () => {
       const server = createPaginatedServer(5, 2);
       const handler = server.handler();
 
-      const response1 = await handler.POST(mcpRequest("tools/list", { cursor: "" }));
+      const response1 = await handler.POST(
+        mcpRequest("tools/list", { cursor: "" }),
+      );
       const data1 = await parseSSEResponse(response1);
       const cursor = data1.result.nextCursor;
 
       // Tamper with the cursor payload (before the HMAC separator)
       const tampered = `dGFtcGVyZWQ=${cursor.slice(cursor.lastIndexOf("."))}`;
-      const response2 = await handler.POST(mcpRequest("tools/list", { cursor: tampered }));
+      const response2 = await handler.POST(
+        mcpRequest("tools/list", { cursor: tampered }),
+      );
       const data2 = await parseSSEResponse(response2);
 
       expect(data2.error).toBeDefined();
-      expect(data2.error.code).toBe(-32602);
+      expect(data2.error.code).toBe(-32_602);
     });
   });
 });
@@ -274,7 +311,9 @@ describe("Two-Phase Discovery", () => {
   it("AC-6: tools/describe returns full tool definition with inputSchema", async () => {
     const server = createPaginatedServer(3, 10, true);
     const handler = server.handler();
-    const response = await handler.POST(mcpRequest("tools/describe", { name: "tool_1" }));
+    const response = await handler.POST(
+      mcpRequest("tools/describe", { name: "tool_1" }),
+    );
     const data = await parseSSEResponse(response);
 
     expect(data.result.tool).toBeDefined();
@@ -286,11 +325,13 @@ describe("Two-Phase Discovery", () => {
   it("AC-E2: tools/describe with unknown name returns -32602", async () => {
     const server = createPaginatedServer(3, 10, true);
     const handler = server.handler();
-    const response = await handler.POST(mcpRequest("tools/describe", { name: "nonExistent" }));
+    const response = await handler.POST(
+      mcpRequest("tools/describe", { name: "nonExistent" }),
+    );
     const data = await parseSSEResponse(response);
 
     expect(data.error).toBeDefined();
-    expect(data.error.code).toBe(-32602);
+    expect(data.error.code).toBe(-32_602);
     expect(data.error.message).toContain("not found");
   });
 
@@ -301,7 +342,7 @@ describe("Two-Phase Discovery", () => {
     const data = await parseSSEResponse(response);
 
     expect(data.error).toBeDefined();
-    expect(data.error.code).toBe(-32601);
+    expect(data.error.code).toBe(-32_601);
   });
 
   it("tools/describe without name param returns -32602", async () => {
@@ -311,7 +352,7 @@ describe("Two-Phase Discovery", () => {
     const data = await parseSSEResponse(response);
 
     expect(data.error).toBeDefined();
-    expect(data.error.code).toBe(-32602);
+    expect(data.error.code).toBe(-32_602);
     expect(data.error.message).toContain("'name' is required");
   });
 
@@ -319,12 +360,16 @@ describe("Two-Phase Discovery", () => {
     const server = createPaginatedServer(5, 2, true);
     const handler = server.handler();
 
-    const response1 = await handler.POST(mcpRequest("tools/list_summary", { cursor: "" }));
+    const response1 = await handler.POST(
+      mcpRequest("tools/list_summary", { cursor: "" }),
+    );
     const data1 = await parseSSEResponse(response1);
     expect(data1.result.tools).toHaveLength(2);
     expect(data1.result.nextCursor).toBeDefined();
 
-    const response2 = await handler.POST(mcpRequest("tools/list_summary", { cursor: data1.result.nextCursor }));
+    const response2 = await handler.POST(
+      mcpRequest("tools/list_summary", { cursor: data1.result.nextCursor }),
+    );
     const data2 = await parseSSEResponse(response2);
     expect(data2.result.tools).toHaveLength(2);
     expect(data2.result.nextCursor).toBeDefined();
@@ -333,11 +378,13 @@ describe("Two-Phase Discovery", () => {
   it("tools/list_summary with invalid cursor returns -32602", async () => {
     const server = createPaginatedServer(5, 2, true);
     const handler = server.handler();
-    const response = await handler.POST(mcpRequest("tools/list_summary", { cursor: "badcursor" }));
+    const response = await handler.POST(
+      mcpRequest("tools/list_summary", { cursor: "badcursor" }),
+    );
     const data = await parseSSEResponse(response);
 
     expect(data.error).toBeDefined();
-    expect(data.error.code).toBe(-32602);
+    expect(data.error.code).toBe(-32_602);
   });
 
   it("tools/list_summary includes correct descriptions", async () => {
@@ -352,26 +399,26 @@ describe("Two-Phase Discovery", () => {
 
   it("tools/list_summary defaults empty string for missing description", async () => {
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
+      pagination: { pageSize: 10, twoPhaseDiscovery: true },
       tools: {
-        has_desc: query(null, {
+        hasDesc: query(functionRef, {
           args: makeValidator("object", { fields: {} }),
           description: "I have a desc",
         }),
-        no_desc: query(null, {
+        noDesc: query(functionRef, {
           args: makeValidator("object", { fields: {} }),
         }),
       },
-      pagination: { pageSize: 10, twoPhaseDiscovery: true },
     });
     const handler = server.handler();
     const response = await handler.POST(mcpRequest("tools/list_summary"));
     const data = await parseSSEResponse(response);
-    const withDesc = data.result.tools.find((t: any) => t.name === "has_desc");
-    const noDesc = data.result.tools.find((t: any) => t.name === "no_desc");
-    expect(withDesc.description).toBe("I have a desc");
-    expect(noDesc.description).toBe("");
+    const withDesc = data.result.tools.find((t) => t.name === "hasDesc");
+    const noDesc = data.result.tools.find((t) => t.name === "noDesc");
+    expect(withDesc?.description).toBe("I have a desc");
+    expect(noDesc?.description).toBe("");
   });
 });
 
@@ -379,8 +426,14 @@ describe("Pagination internals", () => {
   it("last page has no nextCursor", async () => {
     const server = createPaginatedServer(3, 2);
     const handler = server.handler();
-    const page1 = await parseSSEResponse(await handler.POST(mcpRequest("tools/list", { cursor: "" })));
-    const page2 = await parseSSEResponse(await handler.POST(mcpRequest("tools/list", { cursor: page1.result.nextCursor })));
+    const page1 = await parseSSEResponse(
+      await handler.POST(mcpRequest("tools/list", { cursor: "" })),
+    );
+    const page2 = await parseSSEResponse(
+      await handler.POST(
+        mcpRequest("tools/list", { cursor: page1.result.nextCursor }),
+      ),
+    );
     expect(page2.result.nextCursor).toBeUndefined();
   });
 
@@ -390,47 +443,70 @@ describe("Pagination internals", () => {
 
     // Exercises hmacVerify try-catch: non-base64 chars in signature slot
     // cause atob() to throw in strict runtimes
-    const response = await handler.POST(mcpRequest("tools/list", { cursor: "validpayload.\x00\x01\x02non-base64!" }));
+    const response = await handler.POST(
+      mcpRequest("tools/list", {
+        cursor: "validpayload.\u0000\u0001\u0002non-base64!",
+      }),
+    );
     const data = await parseSSEResponse(response);
     expect(data.error).toBeDefined();
-    expect(data.error.code).toBe(-32602);
+    expect(data.error.code).toBe(-32_602);
   });
 });
+
+/** A cursor whose `payload` is signed with `seed`, as the server signs cursors. */
+async function signPayload(payload: unknown, seed: string): Promise<string> {
+  const b64 = btoa(JSON.stringify(payload));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(seed),
+    { hash: "SHA-256", name: "HMAC" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(b64),
+  );
+  const sigB64 = btoa(
+    Array.from(new Uint8Array(sig), (b) => String.fromCodePoint(b)).join(""),
+  );
+  return `${b64}.${sigB64}`;
+}
 
 describe("cursor branch coverage", () => {
   const hmacSeed = "test-hmac-seed";
 
-  async function signPayload(payload: unknown, seed: string): Promise<string> {
-    const b64 = btoa(JSON.stringify(payload));
-    const key = await crypto.subtle.importKey(
-      "raw", new TextEncoder().encode(seed),
-      { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
-    );
-    const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(b64));
-    const sigB64 = btoa(Array.from(new Uint8Array(sig), (b) => String.fromCharCode(b)).join(""));
-    return `${b64}.${sigB64}`;
-  }
-
   it("rejects wrong version (v !== 1)", async () => {
-    const cursor = await signPayload({ v: 2, m: "tools/list", o: 0 }, hmacSeed);
+    const cursor = await signPayload({ m: "tools/list", o: 0, v: 2 }, hmacSeed);
     const result = await decodeCursor(cursor, "tools/list", hmacSeed);
     expect("error" in result).toBe(true);
   });
 
   it("rejects wrong method (m !== expectedMethod)", async () => {
-    const cursor = await signPayload({ v: 1, m: "tools/list_summary", o: 0 }, hmacSeed);
+    const cursor = await signPayload(
+      { m: "tools/list_summary", o: 0, v: 1 },
+      hmacSeed,
+    );
     const result = await decodeCursor(cursor, "tools/list", hmacSeed);
     expect("error" in result).toBe(true);
   });
 
   it("rejects negative offset (o < 0)", async () => {
-    const cursor = await signPayload({ v: 1, m: "tools/list", o: -5 }, hmacSeed);
+    const cursor = await signPayload(
+      { m: "tools/list", o: -5, v: 1 },
+      hmacSeed,
+    );
     const result = await decodeCursor(cursor, "tools/list", hmacSeed);
     expect("error" in result).toBe(true);
   });
 
   it("rejects non-number offset", async () => {
-    const cursor = await signPayload({ v: 1, m: "tools/list", o: "bad" }, hmacSeed);
+    const cursor = await signPayload(
+      { m: "tools/list", o: "bad", v: 1 },
+      hmacSeed,
+    );
     const result = await decodeCursor(cursor, "tools/list", hmacSeed);
     expect("error" in result).toBe(true);
   });
@@ -442,6 +518,7 @@ describe("cursor branch coverage", () => {
   });
 
   it("rejects non-object payload (null)", async () => {
+    // eslint-disable-next-line unicorn/no-null -- the case under test is a JSON null cursor payload
     const cursor = await signPayload(null, hmacSeed);
     const result = await decodeCursor(cursor, "tools/list", hmacSeed);
     expect("error" in result).toBe(true);
@@ -462,50 +539,60 @@ describe("cursor branch coverage", () => {
 
 describe("PaginationConfig validation", () => {
   it("pageSize=0 throws at construction", () => {
-    expect(() => createMCPServer({
-      auth: { validate: async () => true },
-      convexUrl: MOCK_CONVEX_URL,
-      tools: createTools(3),
-      pagination: { pageSize: 0 },
-    })).toThrow("pagination.pageSize must be a positive integer >= 1");
+    expect(() =>
+      createMCPServer({
+        auth: { validate: () => Promise.resolve(true) },
+        convexUrl: MOCK_CONVEX_URL,
+        pagination: { pageSize: 0 },
+        tools: createTools(3),
+      }),
+    ).toThrow("pagination.pageSize must be a positive integer >= 1");
   });
 
   it("pageSize=-1 throws at construction", () => {
-    expect(() => createMCPServer({
-      auth: { validate: async () => true },
-      convexUrl: MOCK_CONVEX_URL,
-      tools: createTools(3),
-      pagination: { pageSize: -1 },
-    })).toThrow("pagination.pageSize must be a positive integer >= 1");
+    expect(() =>
+      createMCPServer({
+        auth: { validate: () => Promise.resolve(true) },
+        convexUrl: MOCK_CONVEX_URL,
+        pagination: { pageSize: -1 },
+        tools: createTools(3),
+      }),
+    ).toThrow("pagination.pageSize must be a positive integer >= 1");
   });
 
   it("pageSize=NaN throws at construction", () => {
-    expect(() => createMCPServer({
-      auth: { validate: async () => true },
-      convexUrl: MOCK_CONVEX_URL,
-      tools: createTools(3),
-      pagination: { pageSize: NaN },
-    })).toThrow("pagination.pageSize must be a positive integer >= 1");
+    expect(() =>
+      createMCPServer({
+        auth: { validate: () => Promise.resolve(true) },
+        convexUrl: MOCK_CONVEX_URL,
+        pagination: { pageSize: Number.NaN },
+        tools: createTools(3),
+      }),
+    ).toThrow("pagination.pageSize must be a positive integer >= 1");
   });
 
   it("pageSize=1.5 throws at construction", () => {
-    expect(() => createMCPServer({
-      auth: { validate: async () => true },
-      convexUrl: MOCK_CONVEX_URL,
-      tools: createTools(3),
-      pagination: { pageSize: 1.5 },
-    })).toThrow("pagination.pageSize must be a positive integer >= 1");
+    expect(() =>
+      createMCPServer({
+        auth: { validate: () => Promise.resolve(true) },
+        convexUrl: MOCK_CONVEX_URL,
+        pagination: { pageSize: 1.5 },
+        tools: createTools(3),
+      }),
+    ).toThrow("pagination.pageSize must be a positive integer >= 1");
   });
 });
 
 describe("SDK Canary", () => {
   it("FH-3: setRequestHandler override works on current SDK", async () => {
-    // This test will break loudly if SDK changes override behavior
+    // This test fails if an SDK update changes override behavior
     const server = createPaginatedServer(3, 2);
     const handler = server.handler();
 
     // Verify tools/list works (override succeeded)
-    const response = await handler.POST(mcpRequest("tools/list", { cursor: "" }));
+    const response = await handler.POST(
+      mcpRequest("tools/list", { cursor: "" }),
+    );
     const data = await parseSSEResponse(response);
 
     expect(data.result).toBeDefined();
@@ -513,10 +600,12 @@ describe("SDK Canary", () => {
     expect(data.result.nextCursor).toBeDefined();
 
     // Verify tools/call also works (override didn't break execution)
-    const callResponse = await handler.POST(mcpRequest("tools/call", {
-      name: "tool_1",
-      arguments: {},
-    }));
+    const callResponse = await handler.POST(
+      mcpRequest("tools/call", {
+        arguments: {},
+        name: "tool_1",
+      }),
+    );
     const callData = await parseSSEResponse(callResponse);
     expect(callData.result).toBeDefined();
   });

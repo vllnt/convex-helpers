@@ -28,6 +28,9 @@ function outcome(run: () => unknown): unknown {
   }
 }
 
+/** The builders only capture the definition; no test runs the handler. */
+const neverCalled = vi.fn();
+
 const implementations = { ours, theirs: theirs as unknown as typeof ours };
 
 describe("builders argument merging (parity with convex-helpers 0.1.136)", () => {
@@ -38,7 +41,7 @@ describe("builders argument merging (parity with convex-helpers 0.1.136)", () =>
         impl.customQuery(capture, {
           args: { a: v.number() },
           input: () => ({ args: {}, ctx: {} }),
-        })({ args: { a: v.string() }, handler: () => null }),
+        })({ args: { a: v.string() }, handler: neverCalled }),
     ],
     [
       "function args are a union",
@@ -51,7 +54,7 @@ describe("builders argument merging (parity with convex-helpers 0.1.136)", () =>
             v.object({ a: v.string() }),
             v.object({ b: v.number() }),
           ),
-          handler: () => null,
+          handler: neverCalled,
         }),
     ],
     [
@@ -60,7 +63,7 @@ describe("builders argument merging (parity with convex-helpers 0.1.136)", () =>
         impl.customQuery(capture, {
           args: { tag: v.string() },
           input: () => ({ args: {}, ctx: {} }),
-        })({ args: v.string() as never, handler: () => null }),
+        })({ args: v.string() as never, handler: neverCalled }),
     ],
     [
       "input args without function args",
@@ -68,7 +71,7 @@ describe("builders argument merging (parity with convex-helpers 0.1.136)", () =>
         impl.customQuery(capture, {
           args: { tag: v.string() },
           input: () => ({ args: {}, ctx: {} }),
-        })({ handler: () => null }),
+        })({ handler: neverCalled }),
     ],
     [
       "optional and required intersect",
@@ -78,7 +81,7 @@ describe("builders argument merging (parity with convex-helpers 0.1.136)", () =>
           input: () => ({ args: {}, ctx: {} }),
         })({
           args: { a: v.optional(v.string()), b: v.string() },
-          handler: () => null,
+          handler: neverCalled,
           returns: v.null(),
         }),
     ],
@@ -90,7 +93,7 @@ describe("builders argument merging (parity with convex-helpers 0.1.136)", () =>
           impl.customCtx(() => ({})),
         )({
           args: { a: v.string() },
-          handler: () => null,
+          handler: neverCalled,
         }),
     ],
     [
@@ -99,7 +102,7 @@ describe("builders argument merging (parity with convex-helpers 0.1.136)", () =>
         impl.customQuery(capture, {
           args: { a: v.optional(v.literal("input")) },
           input: () => ({ args: {}, ctx: {} }),
-        })({ args: { a: v.optional(v.literal("fn")) }, handler: () => null }),
+        })({ args: { a: v.optional(v.literal("fn")) }, handler: neverCalled }),
     ],
   ];
 
@@ -163,11 +166,11 @@ describe("builders types (parity with convex-helpers 0.1.136)", () => {
   it("{ args: {}, input } adds ctx fields", () => {
     const oursQuery = ours.customQuery(queryGeneric, {
       args: {},
-      input: async () => ({ args: {}, ctx: { user } }),
+      input: () => Promise.resolve({ args: {}, ctx: { user } }),
     });
     const theirsQuery = theirs.customQuery(queryGeneric, {
       args: {},
-      input: async () => ({ args: {}, ctx: { user } }),
+      input: () => Promise.resolve({ args: {}, ctx: { user } }),
     });
     expectTypeOf(
       oursQuery({
@@ -190,15 +193,19 @@ describe("builders types (parity with convex-helpers 0.1.136)", () => {
   it("customCtx(...) adds ctx fields and sees typed extras", () => {
     const oursMutation = ours.customMutation(
       internalMutationGeneric,
-      ours.customCtx(async (_ctx, extra: { name?: string }) => ({
-        name: extra.name ?? "",
-      })),
+      ours.customCtx((_ctx, extra: { name?: string }) =>
+        Promise.resolve({
+          name: extra.name ?? "",
+        }),
+      ),
     );
     const theirsMutation = theirs.customMutation(
       internalMutationGeneric,
-      theirs.customCtx(async (_ctx, extra: { name?: string }) => ({
-        name: extra.name ?? "",
-      })),
+      theirs.customCtx((_ctx, extra: { name?: string }) =>
+        Promise.resolve({
+          name: extra.name ?? "",
+        }),
+      ),
     );
     expectTypeOf(
       oursMutation({

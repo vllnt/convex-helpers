@@ -86,10 +86,10 @@ export async function getFromAuth<T extends object>(
 ): Promise<null | (T & { isAnonymous: boolean })> {
   assertTrustedIssuerConfigured(ctx);
   const identity = await ctx.auth.getUserIdentity();
-  if (identity === null) return null;
+  if (identity === null) return identity;
   assertTrustedIssuer(ctx, identity);
   const row = await lookup(identity.subject);
-  if (row === null) return null;
+  if (row === null) return row;
   return { ...row, isAnonymous: isAnonymousIdentity(identity) };
 }
 

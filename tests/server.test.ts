@@ -1,100 +1,140 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
 import { resource } from "../src/mcp/resources/helpers.js";
 import { createMCPServer } from "../src/mcp/server.js";
 import { action, mutation, query } from "../src/mcp/tools/helpers.js";
+import type { FunctionType, ServerConfig } from "../src/mcp/types.js";
+
+import {
+  makeValidator,
+  type MockClient,
+  parseSSEResponse,
+} from "./mcp-helpers.js";
+
+/** Placeholder Convex function reference; the mock client ignores it. */
+const functionRef = "test:function";
+
+/** An explicit `undefined` value, as a Convex function can return it. */
+const missing = undefined;
 
 const MOCK_CONVEX_URL = "https://test-deployment.convex.cloud";
 
-function makeValidator(kind: string, extra: Record<string, unknown> = {}): any {
-  return { kind, isOptional: "required", ...extra };
-}
-
 vi.mock("convex/browser", () => {
   const mockClient = {
-    query: vi.fn().mockResolvedValue({ id: "1", name: "Test Project" }),
-    mutation: vi.fn().mockResolvedValue({ id: "2" }),
     action: vi.fn().mockResolvedValue("action-result"),
+    mutation: vi.fn().mockResolvedValue({ id: "2" }),
+    query: vi.fn().mockResolvedValue({ id: "1", name: "Test Project" }),
     setAuth: vi.fn(),
   };
   return {
-    ConvexHttpClient: vi.fn(function MockConvexHttpClient() {
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- a vi.mock factory returns the module export by its name, ConvexHttpClient
+    ConvexHttpClient: vi.fn(function mockConvexHttpClient() {
       return mockClient;
     }),
-    __mockClient: mockClient,
+    mockClient,
   };
 });
 
-async function getMockClient() {
-  const mod = await import("convex/browser") as any;
-  return mod.__mockClient;
+async function getMockClient(): Promise<MockClient> {
+  const module_ = (await import("convex/browser")) as unknown as {
+    mockClient: MockClient;
+  };
+  return module_.mockClient;
 }
 
 function createTestServer(overrides: Record<string, unknown> = {}) {
   return createMCPServer({
-    auth: { validate: async () => true },
+    auth: { validate: () => Promise.resolve(true) },
     convexUrl: MOCK_CONVEX_URL,
-    tools: {
-      list_projects: query(null, {
-        args: makeValidator("object", { fields: {} }),
-        description: "List all projects",
-      }),
-      create_project: mutation(null, {
-        args: makeValidator("object", {
-          fields: { name: makeValidator("string") },
-        }),
-        description: "Create a project",
-      }),
-      run_task: action(null, {
-        args: makeValidator("object", {
-          fields: { taskId: makeValidator("string") },
-        }),
-        description: "Run a task",
-      }),
-    },
     resources: {
-      "space://{id}": resource(null, {
+      "space://{id}": resource(functionRef, {
         args: makeValidator("object", {
           fields: { id: makeValidator("id", { tableName: "spaces" }) },
         }),
         description: "Get a space",
       }),
     },
+    tools: {
+      createProject: mutation(functionRef, {
+        args: makeValidator("object", {
+          fields: { name: makeValidator("string") },
+        }),
+        description: "Create a project",
+      }),
+      listProjects: query(functionRef, {
+        args: makeValidator("object", { fields: {} }),
+        description: "List all projects",
+      }),
+      runTask: action(functionRef, {
+        args: makeValidator("object", {
+          fields: { taskId: makeValidator("string") },
+        }),
+        description: "Run a task",
+      }),
+    },
     ...overrides,
   });
 }
 
-function mcpRequest(method: string, params: Record<string, unknown> = {}, id: number = 1) {
+function mcpRequest(
+  method: string,
+  parameters: Record<string, unknown> = {},
+  id = 1,
+) {
   return new Request("http://localhost/mcp", {
-    method: "POST",
+    body: JSON.stringify({ id, jsonrpc: "2.0", method, params: parameters }),
     headers: {
+      accept: "application/json, text/event-stream",
+      authorization: "Bearer test-key",
       "Content-Type": "application/json",
-      "Accept": "application/json, text/event-stream",
-      "Authorization": "Bearer test-key",
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    method: "POST",
   });
-}
-
-async function parseSSEResponse(response: Response): Promise<any> {
-  const text = await response.text();
-  const dataLine = text.split("\n").find((line) => line.startsWith("data: "));
-  if (!dataLine) throw new Error(`No data line in SSE response: ${text}`);
-  return JSON.parse(dataLine.slice(6));
 }
 
 beforeEach(async () => {
   const mockClient = await getMockClient();
-  mockClient.query.mockReset().mockResolvedValue({ id: "1", name: "Test Project" });
+  mockClient.query
+    .mockReset()
+    .mockResolvedValue({ id: "1", name: "Test Project" });
   mockClient.mutation.mockReset().mockResolvedValue({ id: "2" });
   mockClient.action.mockReset().mockResolvedValue("action-result");
   mockClient.setAuth.mockReset();
 });
 
+type TestHandler = ReturnType<ReturnType<typeof createTestServer>["handler"]>;
+
+function readResource(handler: TestHandler, uri: string) {
+  return handler
+    .POST(mcpRequest("resources/read", { uri }))
+    .then(parseSSEResponse);
+}
+
+async function readContents(handler: TestHandler, uri: string) {
+  const data = await readResource(handler, uri);
+  return data.result.contents;
+}
+
+async function readError(handler: TestHandler, uri: string) {
+  const data = await readResource(handler, uri);
+  return data.error;
+}
+
+function inputError(template: string, message: string): string {
+  return `MCP error -32602: Input validation error: Invalid arguments for resource ${template}: ${message}`;
+}
+
+function stringArguments(name: string) {
+  return makeValidator("object", {
+    fields: { [name]: makeValidator("string") },
+  });
+}
+
 describe("createMCPServer", () => {
   it("throws without auth config (AC-9)", () => {
     expect(() =>
       createMCPServer({
-        auth: undefined as any,
+        auth: undefined as unknown as ServerConfig["auth"],
         convexUrl: MOCK_CONVEX_URL,
       }),
     ).toThrow("Auth is required");
@@ -103,7 +143,7 @@ describe("createMCPServer", () => {
   it("throws without auth.validate (AC-9)", () => {
     expect(() =>
       createMCPServer({
-        auth: {} as any,
+        auth: {} as ServerConfig["auth"],
         convexUrl: MOCK_CONVEX_URL,
       }),
     ).toThrow("Auth is required");
@@ -117,7 +157,7 @@ describe("createMCPServer", () => {
     try {
       expect(() =>
         createMCPServer({
-          auth: { validate: async () => true },
+          auth: { validate: () => Promise.resolve(true) },
         }),
       ).toThrow("Convex URL");
     } finally {
@@ -140,16 +180,24 @@ describe("createMCPServer", () => {
       protocolVersion: "2025-06-18",
     };
     const defaults = await parseSSEResponse(
-      await createTestServer().handler().POST(mcpRequest("initialize", initialize)),
+      await createTestServer()
+        .handler()
+        .POST(mcpRequest("initialize", initialize)),
     );
-    expect(defaults.result.serverInfo).toMatchObject({ name: "convex-mcp", version: "0.1.0" });
+    expect(defaults.result.serverInfo).toMatchObject({
+      name: "convex-mcp",
+      version: "0.1.0",
+    });
 
     const custom = await parseSSEResponse(
       await createTestServer({ name: "tasks-mcp", version: "2.3.4" })
         .handler()
         .POST(mcpRequest("initialize", initialize)),
     );
-    expect(custom.result.serverInfo).toMatchObject({ name: "tasks-mcp", version: "2.3.4" });
+    expect(custom.result.serverInfo).toMatchObject({
+      name: "tasks-mcp",
+      version: "2.3.4",
+    });
   });
 });
 
@@ -159,9 +207,9 @@ describe("handler", () => {
     const handler = server.handler();
 
     const request = new Request("http://localhost/mcp", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: "{}",
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
     });
 
     const response = await handler.POST(request);
@@ -170,18 +218,18 @@ describe("handler", () => {
 
   it("returns 401 with invalid API key (AC-E3)", async () => {
     const server = createMCPServer({
-      auth: { validate: async (key) => key === "valid-key" },
+      auth: { validate: (key) => Promise.resolve(key === "valid-key") },
       convexUrl: MOCK_CONVEX_URL,
     });
     const handler = server.handler();
 
     const request = new Request("http://localhost/mcp", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer wrong-key",
-      },
       body: "{}",
+      headers: {
+        authorization: "Bearer wrong-key",
+        "Content-Type": "application/json",
+      },
+      method: "POST",
     });
 
     const response = await handler.POST(request);
@@ -191,18 +239,25 @@ describe("handler", () => {
   it("returns 401 when auth.validate never settles within 10 seconds", async () => {
     vi.useFakeTimers();
     try {
-      const validate = vi.fn(() => new Promise<boolean>(() => {}));
+      const validate = vi.fn(
+        () =>
+          new Promise<boolean>(() => {
+            /* A validate call that never settles. */
+          }),
+      );
       const handler = createTestServer({ auth: { validate } }).handler();
       let settled = false;
       const pending = handler.POST(mcpRequest("tools/list")).finally(() => {
         settled = true;
       });
-      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(9999);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       const response = await pending;
       expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({ error: "Authentication failed." });
+      expect(await response.json()).toEqual({
+        error: "Authentication failed.",
+      });
       expect(validate).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
@@ -214,12 +269,12 @@ describe("handler", () => {
     const handler = server.handler();
 
     const request = new Request("http://localhost/mcp", {
-      method: "POST",
+      body: "not json",
       headers: {
-        "Authorization": "Bearer test-key",
+        authorization: "Bearer test-key",
         "Content-Type": "text/plain",
       },
-      body: "not json",
+      method: "POST",
     });
 
     const response = await handler.POST(request);
@@ -236,11 +291,11 @@ describe("handler", () => {
     const data = await parseSSEResponse(response);
     expect(data.result.tools).toHaveLength(3);
 
-    const toolNames = data.result.tools.map((t: any) => t.name).sort();
-    expect(toolNames).toEqual(["create_project", "list_projects", "run_task"]);
+    const toolNames = data.result.tools.map((t) => t.name).sort();
+    expect(toolNames).toEqual(["createProject", "listProjects", "runTask"]);
 
-    const listTool = data.result.tools.find((t: any) => t.name === "list_projects");
-    expect(listTool.description).toBe("List all projects");
+    const listTool = data.result.tools.find((t) => t.name === "listProjects");
+    expect(listTool?.description).toBe("List all projects");
   });
 
   it("calls query tool via ConvexHttpClient.query (AC-2, AC-6)", async () => {
@@ -248,10 +303,12 @@ describe("handler", () => {
     const handler = server.handler();
     const mockClient = await getMockClient();
 
-    const response = await handler.POST(mcpRequest("tools/call", {
-      name: "list_projects",
-      arguments: {},
-    }));
+    const response = await handler.POST(
+      mcpRequest("tools/call", {
+        arguments: {},
+        name: "listProjects",
+      }),
+    );
     expect(response.status).toBe(200);
 
     const data = await parseSSEResponse(response);
@@ -264,10 +321,12 @@ describe("handler", () => {
     const handler = server.handler();
     const mockClient = await getMockClient();
 
-    const response = await handler.POST(mcpRequest("tools/call", {
-      name: "create_project",
-      arguments: { name: "New Project" },
-    }));
+    const response = await handler.POST(
+      mcpRequest("tools/call", {
+        arguments: { name: "New Project" },
+        name: "createProject",
+      }),
+    );
     expect(response.status).toBe(200);
 
     const data = await parseSSEResponse(response);
@@ -280,10 +339,12 @@ describe("handler", () => {
     const handler = server.handler();
     const mockClient = await getMockClient();
 
-    const response = await handler.POST(mcpRequest("tools/call", {
-      name: "run_task",
-      arguments: { taskId: "task123" },
-    }));
+    const response = await handler.POST(
+      mcpRequest("tools/call", {
+        arguments: { taskId: "task123" },
+        name: "runTask",
+      }),
+    );
     expect(response.status).toBe(200);
 
     const data = await parseSSEResponse(response);
@@ -294,7 +355,7 @@ describe("handler", () => {
   it("returns the documented -32602 input error for malformed int64 strings", async () => {
     const server = createTestServer({
       tools: {
-        count: query(null, {
+        count: query(functionRef, {
           args: makeValidator("object", {
             fields: { value: makeValidator("int64") },
           }),
@@ -305,10 +366,12 @@ describe("handler", () => {
     const mockClient = await getMockClient();
 
     for (const value of ["12abc", "1.5", "0x10", "1e3"]) {
-      const response = await handler.POST(mcpRequest("tools/call", {
-        name: "count",
-        arguments: { value },
-      }));
+      const response = await handler.POST(
+        mcpRequest("tools/call", {
+          arguments: { value },
+          name: "count",
+        }),
+      );
       const data = await parseSSEResponse(response);
       expect(data.result.isError).toBe(true);
       const text: string = data.result.content[0].text;
@@ -322,20 +385,30 @@ describe("handler", () => {
   it("keeps tool float64 and boolean args strict: strings are rejected, numbers and booleans pass", async () => {
     const handler = createTestServer({
       tools: {
-        measure: query(null, {
+        measure: query(functionRef, {
           args: makeValidator("object", {
-            fields: { on: makeValidator("boolean"), size: makeValidator("float64") },
+            fields: {
+              on: makeValidator("boolean"),
+              size: makeValidator("float64"),
+            },
           }),
         }),
       },
     }).handler();
     const mockClient = await getMockClient();
 
-    for (const arguments_ of [{ on: true, size: "1.5" }, { on: "true", size: 1.5 }]) {
-      const data = await parseSSEResponse(await handler.POST(mcpRequest("tools/call", {
-        name: "measure",
-        arguments: arguments_,
-      })));
+    for (const arguments_ of [
+      { on: true, size: "1.5" },
+      { on: "true", size: 1.5 },
+    ]) {
+      const data = await parseSSEResponse(
+        await handler.POST(
+          mcpRequest("tools/call", {
+            arguments: arguments_,
+            name: "measure",
+          }),
+        ),
+      );
       expect(data.result.isError).toBe(true);
       expect(data.result.content[0].text).toMatch(
         /^MCP error -32602: Input validation error: Invalid arguments for tool measure: /u,
@@ -343,24 +416,35 @@ describe("handler", () => {
     }
     expect(mockClient.query).not.toHaveBeenCalled();
 
-    const ok = await parseSSEResponse(await handler.POST(mcpRequest("tools/call", {
-      name: "measure",
-      arguments: { on: false, size: 1.5 },
-    })));
+    const ok = await parseSSEResponse(
+      await handler.POST(
+        mcpRequest("tools/call", {
+          arguments: { on: false, size: 1.5 },
+          name: "measure",
+        }),
+      ),
+    );
     expect(ok.result.isError).toBeUndefined();
-    expect(mockClient.query).toHaveBeenLastCalledWith(null, { on: false, size: 1.5 });
+    expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, {
+      on: false,
+      size: 1.5,
+    });
   });
 
   it("returns generic error when Convex throws (AC-E2)", async () => {
     const server = createTestServer();
     const handler = server.handler();
     const mockClient = await getMockClient();
-    mockClient.query.mockRejectedValueOnce(new Error("Email already registered: user@corp.com"));
+    mockClient.query.mockRejectedValueOnce(
+      new Error("Email already registered: user@corp.com"),
+    );
 
-    const response = await handler.POST(mcpRequest("tools/call", {
-      name: "list_projects",
-      arguments: {},
-    }));
+    const response = await handler.POST(
+      mcpRequest("tools/call", {
+        arguments: {},
+        name: "listProjects",
+      }),
+    );
     expect(response.status).toBe(200);
 
     const data = await parseSSEResponse(response);
@@ -388,11 +472,11 @@ describe("GET handler", () => {
     const handler = server.handler();
 
     const request = new Request("http://localhost/mcp", {
-      method: "GET",
       headers: {
-        "Authorization": "Bearer test-key",
-        "Accept": "application/json, text/event-stream",
+        accept: "application/json, text/event-stream",
+        authorization: "Bearer test-key",
       },
+      method: "GET",
     });
 
     const response = await handler.GET(request);
@@ -404,7 +488,9 @@ describe("resource listing", () => {
   it("lists resources as URI templates, not in resources/list", async () => {
     const handler = createTestServer().handler();
 
-    const listed = await parseSSEResponse(await handler.POST(mcpRequest("resources/list")));
+    const listed = await parseSSEResponse(
+      await handler.POST(mcpRequest("resources/list")),
+    );
     expect(listed.result.resources).toEqual([]);
 
     const templates = await parseSSEResponse(
@@ -427,16 +513,18 @@ describe("resource read", () => {
     const mockClient = await getMockClient();
     mockClient.query.mockResolvedValueOnce({ id: "space1", name: "My Space" });
 
-    const response = await handler.POST(mcpRequest("resources/read", {
-      uri: "space://space1",
-    }));
+    const response = await handler.POST(
+      mcpRequest("resources/read", {
+        uri: "space://space1",
+      }),
+    );
     expect(response.status).toBe(200);
   });
 
   it("validates and transforms URI parameters before dispatch", async () => {
     const server = createTestServer({
       resources: {
-        "counter://{value}": resource(null, {
+        "counter://{value}": resource(functionRef, {
           args: makeValidator("object", {
             fields: { value: makeValidator("int64") },
           }),
@@ -447,11 +535,15 @@ describe("resource read", () => {
     const mockClient = await getMockClient();
     mockClient.query.mockResolvedValueOnce({ value: 42n });
 
-    const response = await handler.POST(mcpRequest("resources/read", {
-      uri: "counter://42",
-    }));
+    const response = await handler.POST(
+      mcpRequest("resources/read", {
+        uri: "counter://42",
+      }),
+    );
     expect(response.status).toBe(200);
-    expect(mockClient.query).toHaveBeenLastCalledWith(null, { value: 42n });
+    expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, {
+      value: 42n,
+    });
     const data = await parseSSEResponse(response);
     expect(JSON.parse(data.result.contents[0].text)).toEqual({
       value: { $integer: "KgAAAAAAAAA=" },
@@ -460,36 +552,38 @@ describe("resource read", () => {
 
   it("dispatches resources without an args validator", async () => {
     const server = createTestServer({
-      resources: { "health://status": resource(null) },
+      resources: { "health://status": resource(functionRef) },
     });
     const handler = server.handler();
     const mockClient = await getMockClient();
     mockClient.query.mockResolvedValueOnce("ok");
 
-    const response = await handler.POST(mcpRequest("resources/read", {
-      uri: "health://status",
-    }));
+    const response = await handler.POST(
+      mcpRequest("resources/read", {
+        uri: "health://status",
+      }),
+    );
     expect(response.status).toBe(200);
-    expect(mockClient.query).toHaveBeenLastCalledWith(null, {});
+    expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, {});
   });
 
   it("rejects reserved underscore parameters before dispatch", async () => {
     const mockClient = await getMockClient();
     const cases = [
       {
-        resources: { "doc://{id}/{_mcp_role}": resource(null) },
+        resources: { "doc://{id}/{_mcpRole}": resource(functionRef) },
         uri: "doc://1/admin",
       },
       {
-        resources: { "doc://{id}{?_mcp_role}": resource(null) },
-        uri: "doc://1?_mcp_role=admin",
+        resources: { "doc://{id}{?_mcpRole}": resource(functionRef) },
+        uri: "doc://1?_mcpRole=admin",
       },
       {
         resources: {
-          "doc://{id}/{_mcp_role}": resource(null, {
+          "doc://{id}/{_mcpRole}": resource(functionRef, {
             args: makeValidator("object", {
               fields: {
-                _mcp_role: makeValidator("string"),
+                _mcpRole: makeValidator("string"),
                 id: makeValidator("string"),
               },
             }),
@@ -501,7 +595,9 @@ describe("resource read", () => {
     for (const { resources, uri } of cases) {
       mockClient.query.mockClear();
       const handler = createTestServer({ resources }).handler();
-      const response = await handler.POST(mcpRequest("resources/read", { uri }));
+      const response = await handler.POST(
+        mcpRequest("resources/read", { uri }),
+      );
       const data = await parseSSEResponse(response);
       expect(data.error ?? data.result?.isError).toBeTruthy();
       expect(JSON.stringify(data)).not.toContain("admin");
@@ -509,22 +605,16 @@ describe("resource read", () => {
     }
   });
 
-  function readResource(handler: ReturnType<ReturnType<typeof createTestServer>["handler"]>, uri: string) {
-    return handler.POST(mcpRequest("resources/read", { uri })).then(parseSSEResponse);
-  }
-
-  function inputError(template: string, message: string): string {
-    return `MCP error -32602: Input validation error: Invalid arguments for resource ${template}: ${message}`;
-  }
-
   it("decodes percent-encoded URI params before validation and dispatch", async () => {
     const handler = createTestServer({
       resources: {
-        "docs://{slug}": resource(null, {
-          args: makeValidator("object", { fields: { slug: makeValidator("string") } }),
+        "docs://{slug}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: { slug: makeValidator("string") },
+          }),
         }),
-        "raw://{name}": resource(null),
-        "tagged://{id}{?tags*}": resource(null),
+        "raw://{name}": resource(functionRef),
+        "tagged://{id}{?tags*}": resource(functionRef),
       },
     }).handler();
     const mockClient = await getMockClient();
@@ -538,42 +628,62 @@ describe("resource read", () => {
       ["docs://100%", { slug: "100%" }],
       ["docs://%E0%A4%A", { slug: "%E0%A4%A" }],
     ];
-    for (const [uri, args] of cases) {
+    for (const [uri, arguments_] of cases) {
       mockClient.query.mockClear();
       const data = await readResource(handler, uri);
       expect(data.error).toBeUndefined();
-      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(null, args);
+      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(
+        functionRef,
+        arguments_,
+      );
     }
   });
 
   it("passes a one-element exploded list param as an array when only the array matches args", async () => {
-    const strings = makeValidator("array", { element: makeValidator("string") });
+    const strings = makeValidator("array", {
+      element: makeValidator("string"),
+    });
     const handler = createTestServer({
       resources: {
-        "list://{ids*}": resource(null, {
-          args: makeValidator("object", { fields: { ids: strings } }),
-        }),
-        "tagged://{id}{?tags*}": resource(null, {
+        "either://{ids*}": resource(functionRef, {
           args: makeValidator("object", {
             fields: {
-              id: makeValidator("string"),
-              tags: makeValidator("array", { element: makeValidator("string"), isOptional: "optional" }),
+              ids: makeValidator("union", {
+                members: [makeValidator("literal", { value: "all" }), strings],
+              }),
             },
           }),
         }),
-        "either://{ids*}": resource(null, {
+        "list://{ids*}": resource(functionRef, {
+          args: makeValidator("object", { fields: { ids: strings } }),
+        }),
+        "pair://{id}{?a,b*}": resource(functionRef, {
           args: makeValidator("object", {
-            fields: { ids: makeValidator("union", { members: [makeValidator("literal", { value: "all" }), strings] }) },
+            fields: {
+              a: makeValidator("string"),
+              b: strings,
+              id: makeValidator("string"),
+            },
           }),
         }),
-        "sor://{ids*}": resource(null, {
+        "sor://{ids*}": resource(functionRef, {
           args: makeValidator("object", {
-            fields: { ids: makeValidator("union", { members: [makeValidator("string"), strings] }) },
+            fields: {
+              ids: makeValidator("union", {
+                members: [makeValidator("string"), strings],
+              }),
+            },
           }),
         }),
-        "pair://{id}{?a,b*}": resource(null, {
+        "tagged://{id}{?tags*}": resource(functionRef, {
           args: makeValidator("object", {
-            fields: { id: makeValidator("string"), a: makeValidator("string"), b: strings },
+            fields: {
+              id: makeValidator("string"),
+              tags: makeValidator("array", {
+                element: makeValidator("string"),
+                isOptional: "optional",
+              }),
+            },
           }),
         }),
       },
@@ -589,27 +699,32 @@ describe("resource read", () => {
       ["either://all", { ids: "all" }],
       ["sor://a", { ids: "a" }],
       ["sor://a,b", { ids: ["a", "b"] }],
-      // Only the starred name is a list; `a` keeps its single string.
-      ["pair://1?a=x&b=y", { id: "1", a: "x", b: ["y"] }],
+      // The starred name alone is a list; `a` keeps its single string.
+      ["pair://1?a=x&b=y", { a: "x", b: ["y"], id: "1" }],
     ];
-    for (const [uri, args] of cases) {
+    for (const [uri, arguments_] of cases) {
       mockClient.query.mockClear();
       const data = await readResource(handler, uri);
       expect(data.error).toBeUndefined();
-      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(null, args);
+      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(
+        functionRef,
+        arguments_,
+      );
     }
   });
 
   it("keeps a starred param's single value as matched when args does not declare an array, or there are no args", async () => {
-    const stringArgs = (name: string) =>
-      makeValidator("object", { fields: { [name]: makeValidator("string") } });
     const handler = createTestServer({
       resources: {
-        "one://{id*}": resource(null, { args: stringArgs("id") }),
-        "file://{+path*}": resource(null, { args: stringArgs("path") }),
-        "ext://x{.ext*}": resource(null, { args: stringArgs("ext") }),
-        "raw://{ids*}": resource(null),
-        "tagged://{id}{?tags*}": resource(null),
+        "ext://x{.ext*}": resource(functionRef, {
+          args: stringArguments("ext"),
+        }),
+        "file://{+path*}": resource(functionRef, {
+          args: stringArguments("path"),
+        }),
+        "one://{id*}": resource(functionRef, { args: stringArguments("id") }),
+        "raw://{ids*}": resource(functionRef),
+        "tagged://{id}{?tags*}": resource(functionRef),
       },
     }).handler();
     const mockClient = await getMockClient();
@@ -621,52 +736,71 @@ describe("resource read", () => {
       ["raw://a,b", { ids: ["a", "b"] }],
       ["tagged://1?tags=a", { id: "1", tags: "a" }],
     ];
-    for (const [uri, args] of cases) {
+    for (const [uri, arguments_] of cases) {
       mockClient.query.mockClear();
       const data = await readResource(handler, uri);
       expect(data.error).toBeUndefined();
-      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(null, args);
+      expect(mockClient.query).toHaveBeenCalledExactlyOnceWith(
+        functionRef,
+        arguments_,
+      );
     }
   });
 
   it("converts v.float64() URI params from decimal text before dispatch", async () => {
     const handler = createTestServer({
       resources: {
-        "num://{value}": resource(null, {
-          args: makeValidator("object", { fields: { value: makeValidator("float64") } }),
+        "num://{value}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: { value: makeValidator("float64") },
+          }),
         }),
       },
     }).handler();
     const mockClient = await getMockClient();
     mockClient.query.mockResolvedValue({ ok: true });
 
-    for (const [text, value] of [["1.5", 1.5], ["-1.5", -1.5], ["2e3", 2000], ["0.25", 0.25], ["1", 1], ["-0", -0], ["1E-2", 0.01], ["1e+2", 100]] as const) {
+    for (const [text, value] of [
+      ["1.5", 1.5],
+      ["-1.5", -1.5],
+      ["2e3", 2000],
+      ["0.25", 0.25],
+      ["1", 1],
+      ["-0", -0],
+      ["1E-2", 0.01],
+      ["1e+2", 100],
+    ] as const) {
       const data = await readResource(handler, `num://${text}`);
       expect(data.error).toBeUndefined();
       expect(JSON.parse(data.result.contents[0].text)).toEqual({ ok: true });
-      expect(mockClient.query).toHaveBeenLastCalledWith(null, { value });
+      expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, { value });
     }
   });
 
   it("converts v.boolean() URI params from true/false before dispatch", async () => {
     const handler = createTestServer({
       resources: {
-        "flag://{on}": resource(null, {
-          args: makeValidator("object", { fields: { on: makeValidator("boolean") } }),
+        "flag://{on}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: { on: makeValidator("boolean") },
+          }),
         }),
       },
     }).handler();
     const mockClient = await getMockClient();
 
-    for (const [text, on] of [["true", true], ["false", false]] as const) {
+    for (const [text, on] of [
+      ["true", true],
+      ["false", false],
+    ] as const) {
       const data = await readResource(handler, `flag://${text}`);
       expect(data.result.contents).toHaveLength(1);
-      expect(mockClient.query).toHaveBeenLastCalledWith(null, { on });
+      expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, { on });
     }
   });
 
   it("converts an optional v.float64() param when present and accepts it absent", async () => {
-    const args = makeValidator("object", {
+    const arguments_ = makeValidator("object", {
       fields: {
         id: makeValidator("string"),
         limit: makeValidator("float64", { isOptional: "optional" }),
@@ -674,42 +808,65 @@ describe("resource read", () => {
     });
     const handler = createTestServer({
       resources: {
-        "page://{id}{?limit}": resource(null, { args }),
-        "first://{id}": resource(null, { args }),
+        "first://{id}": resource(functionRef, { args: arguments_ }),
+        "page://{id}{?limit}": resource(functionRef, { args: arguments_ }),
       },
     }).handler();
     const mockClient = await getMockClient();
 
-    expect((await readResource(handler, "page://a?limit=2.5")).result.contents).toHaveLength(1);
-    expect(mockClient.query).toHaveBeenLastCalledWith(null, { id: "a", limit: 2.5 });
-    expect((await readResource(handler, "first://a")).result.contents).toHaveLength(1);
-    expect(mockClient.query).toHaveBeenLastCalledWith(null, { id: "a" });
+    expect(await readContents(handler, "page://a?limit=2.5")).toHaveLength(1);
+    expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, {
+      id: "a",
+      limit: 2.5,
+    });
+    expect(await readContents(handler, "first://a")).toHaveLength(1);
+    expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, { id: "a" });
   });
 
   it("returns the -32602 input error for malformed float64 and boolean text", async () => {
     const handler = createTestServer({
       resources: {
-        "num://x{?value}": resource(null, {
-          args: makeValidator("object", { fields: { value: makeValidator("float64") } }),
+        "flag://{on}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: { on: makeValidator("boolean") },
+          }),
         }),
-        "flag://{on}": resource(null, {
-          args: makeValidator("object", { fields: { on: makeValidator("boolean") } }),
+        "num://x{?value}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: { value: makeValidator("float64") },
+          }),
         }),
       },
     }).handler();
     const mockClient = await getMockClient();
 
-    for (const text of ["%201", "0x10", "NaN", "Infinity", "-Infinity", "1e400", "1,5", "+1", "1.", ".5", "1e", "abc"]) {
+    for (const text of [
+      "%201",
+      "0x10",
+      "NaN",
+      "Infinity",
+      "-Infinity",
+      "1e400",
+      "1,5",
+      "+1",
+      "1.",
+      ".5",
+      "1e",
+      "abc",
+    ]) {
       const data = await readResource(handler, `num://x?value=${text}`);
       expect(data.error).toEqual({
-        code: -32602,
-        message: inputError("num://x{?value}", "Expected a decimal number at value"),
+        code: -32_602,
+        message: inputError(
+          "num://x{?value}",
+          "Expected a decimal number at value",
+        ),
       });
     }
     for (const text of ["1", "0", "True", "FALSE", "yes", "%20true"]) {
       const data = await readResource(handler, `flag://${text}`);
       expect(data.error).toEqual({
-        code: -32602,
+        code: -32_602,
         message: inputError("flag://{on}", "Expected true or false at on"),
       });
     }
@@ -719,47 +876,72 @@ describe("resource read", () => {
   it("returns the -32602 input error for int64, bytes, literal and array params that fail args", async () => {
     const handler = createTestServer({
       resources: {
-        "counter://{value}": resource(null, {
-          args: makeValidator("object", { fields: { value: makeValidator("int64") } }),
-        }),
-        "blob://{data}": resource(null, {
-          args: makeValidator("object", { fields: { data: makeValidator("bytes") } }),
-        }),
-        "mode://{mode}": resource(null, {
-          args: makeValidator("object", { fields: { mode: makeValidator("literal", { value: "fast" }) } }),
-        }),
-        "list://{ids*}": resource(null, {
+        "blob://{data}": resource(functionRef, {
           args: makeValidator("object", {
-            fields: { ids: makeValidator("array", { element: makeValidator("int64") }) },
+            fields: { data: makeValidator("bytes") },
+          }),
+        }),
+        "counter://{value}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: { value: makeValidator("int64") },
+          }),
+        }),
+        "list://{ids*}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: {
+              ids: makeValidator("array", { element: makeValidator("int64") }),
+            },
+          }),
+        }),
+        "mode://{mode}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: { mode: makeValidator("literal", { value: "fast" }) },
           }),
         }),
       },
     }).handler();
     const mockClient = await getMockClient();
 
-    expect((await readResource(handler, "counter://12abc")).error).toEqual({
-      code: -32602,
-      message: inputError("counter://{value}", "Expected a decimal 64-bit integer string at value"),
+    expect(await readError(handler, "counter://12abc")).toEqual({
+      code: -32_602,
+      message: inputError(
+        "counter://{value}",
+        "Expected a decimal 64-bit integer string at value",
+      ),
     });
-    expect((await readResource(handler, "counter://9223372036854775808")).error).toEqual({
-      code: -32602,
-      message: inputError("counter://{value}", "Integer is outside the signed 64-bit range at value"),
+    expect(await readError(handler, "counter://9223372036854775808")).toEqual({
+      code: -32_602,
+      message: inputError(
+        "counter://{value}",
+        "Integer is outside the signed 64-bit range at value",
+      ),
     });
-    expect((await readResource(handler, "blob://!!!")).error).toEqual({
-      code: -32602,
-      message: inputError("blob://{data}", "Expected base64-encoded binary data at data"),
+    expect(await readError(handler, "blob://!!!")).toEqual({
+      code: -32_602,
+      message: inputError(
+        "blob://{data}",
+        "Expected base64-encoded binary data at data",
+      ),
     });
     const literal = await readResource(handler, "mode://slow");
-    expect(literal.error.code).toBe(-32602);
-    expect(literal.error.message).toMatch(/^MCP error -32602: Input validation error: Invalid arguments for resource mode:\/\/\{mode\}: .* at mode$/u);
-    expect((await readResource(handler, "list://1,x")).error).toEqual({
-      code: -32602,
-      message: inputError("list://{ids*}", "Expected a decimal 64-bit integer string at ids[1]"),
+    expect(literal.error.code).toBe(-32_602);
+    expect(literal.error.message).toMatch(
+      /^MCP error -32602: Input validation error: Invalid arguments for resource mode:\/\/\{mode\}: .* at mode$/u,
+    );
+    expect(await readError(handler, "list://1,x")).toEqual({
+      code: -32_602,
+      message: inputError(
+        "list://{ids*}",
+        "Expected a decimal 64-bit integer string at ids[1]",
+      ),
     });
     // One bad element fails as before: the one-element list would not match either.
-    expect((await readResource(handler, "list://x")).error).toEqual({
-      code: -32602,
-      message: inputError("list://{ids*}", "Invalid input: expected array, received string at ids"),
+    expect(await readError(handler, "list://x")).toEqual({
+      code: -32_602,
+      message: inputError(
+        "list://{ids*}",
+        "Invalid input: expected array, received string at ids",
+      ),
     });
     expect(mockClient.query).not.toHaveBeenCalled();
   });
@@ -767,11 +949,14 @@ describe("resource read", () => {
   it("does not convert float64 or boolean members inside a union param", async () => {
     const handler = createTestServer({
       resources: {
-        "mode://{mode}": resource(null, {
+        "mode://{mode}": resource(functionRef, {
           args: makeValidator("object", {
             fields: {
               mode: makeValidator("union", {
-                members: [makeValidator("boolean"), makeValidator("literal", { value: "auto" })],
+                members: [
+                  makeValidator("boolean"),
+                  makeValidator("literal", { value: "auto" }),
+                ],
               }),
             },
           }),
@@ -780,49 +965,72 @@ describe("resource read", () => {
     }).handler();
     const mockClient = await getMockClient();
 
-    expect((await readResource(handler, "mode://auto")).result.contents).toHaveLength(1);
-    expect(mockClient.query).toHaveBeenLastCalledWith(null, { mode: "auto" });
+    expect(await readContents(handler, "mode://auto")).toHaveLength(1);
+    expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, {
+      mode: "auto",
+    });
     mockClient.query.mockClear();
     const data = await readResource(handler, "mode://true");
-    expect(data.error.code).toBe(-32602);
-    expect(data.error.message).toMatch(/^MCP error -32602: Input validation error: Invalid arguments for resource mode:\/\/\{mode\}: .* at mode$/u);
+    expect(data.error.code).toBe(-32_602);
+    expect(data.error.message).toMatch(
+      /^MCP error -32602: Input validation error: Invalid arguments for resource mode:\/\/\{mode\}: .* at mode$/u,
+    );
     expect(mockClient.query).not.toHaveBeenCalled();
   });
 
   it("dispatches a resource whose v.object() args declare no fields", async () => {
     const handler = createTestServer({
-      resources: { "health://{check}": resource(null, { args: makeValidator("object") }) },
+      resources: {
+        "health://{check}": resource(functionRef, {
+          args: makeValidator("object"),
+        }),
+      },
     }).handler();
     const mockClient = await getMockClient();
 
-    expect((await readResource(handler, "health://db")).result.contents).toHaveLength(1);
-    expect(mockClient.query).toHaveBeenLastCalledWith(null, {});
+    expect(await readContents(handler, "health://db")).toHaveLength(1);
+    expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, {});
   });
 
   it("keeps the generic Resource read failed for a Convex error and a reserved param", async () => {
     const handler = createTestServer({
       resources: {
-        "num://{value}": resource(null, {
-          args: makeValidator("object", { fields: { value: makeValidator("float64") } }),
-        }),
-        "doc://{id}/{_flag}": resource(null, {
+        "doc://{id}/{_flag}": resource(functionRef, {
           args: makeValidator("object", {
-            fields: { _flag: makeValidator("boolean"), id: makeValidator("string") },
+            fields: {
+              _flag: makeValidator("boolean"),
+              id: makeValidator("string"),
+            },
+          }),
+        }),
+        "num://{value}": resource(functionRef, {
+          args: makeValidator("object", {
+            fields: { value: makeValidator("float64") },
           }),
         }),
       },
     }).handler();
     const mockClient = await getMockClient();
-    mockClient.query.mockRejectedValueOnce(new Error("secret-token-123 leaked"));
+    mockClient.query.mockRejectedValueOnce(
+      new Error("secret-token-123 leaked"),
+    );
 
     const convexError = await readResource(handler, "num://1.5");
-    expect(convexError.error).toEqual({ code: -32603, message: "Resource read failed" });
-    expect(mockClient.query).toHaveBeenLastCalledWith(null, { value: 1.5 });
+    expect(convexError.error).toEqual({
+      code: -32_603,
+      message: "Resource read failed",
+    });
+    expect(mockClient.query).toHaveBeenLastCalledWith(functionRef, {
+      value: 1.5,
+    });
 
     mockClient.query.mockClear();
     for (const uri of ["doc://1/true", "doc://1/notabool"]) {
       const reserved = await readResource(handler, uri);
-      expect(reserved.error).toEqual({ code: -32603, message: "Resource read failed" });
+      expect(reserved.error).toEqual({
+        code: -32_603,
+        message: "Resource read failed",
+      });
     }
     expect(mockClient.query).not.toHaveBeenCalled();
   });
@@ -833,9 +1041,11 @@ describe("resource read", () => {
     const mockClient = await getMockClient();
     mockClient.query.mockRejectedValueOnce(new Error("DB connection failed"));
 
-    const response = await handler.POST(mcpRequest("resources/read", {
-      uri: "space://space1",
-    }));
+    const response = await handler.POST(
+      mcpRequest("resources/read", {
+        uri: "space://space1",
+      }),
+    );
     expect(response.status).toBe(200);
     const data = await parseSSEResponse(response);
     expect(data.error ?? data.result?.isError).toBeTruthy();
@@ -847,23 +1057,25 @@ describe("resource read", () => {
 describe("edge cases", () => {
   it("handles unknown tool type at runtime", async () => {
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       tools: {
-        bad_tool: {
-          ref: null,
-          type: "invalid" as any,
+        badTool: {
           args: makeValidator("object", { fields: {} }),
           description: "Bad tool",
+          ref: functionRef,
+          type: "invalid" as unknown as FunctionType,
         },
       },
     });
     const handler = server.handler();
 
-    const response = await handler.POST(mcpRequest("tools/call", {
-      name: "bad_tool",
-      arguments: {},
-    }));
+    const response = await handler.POST(
+      mcpRequest("tools/call", {
+        arguments: {},
+        name: "badTool",
+      }),
+    );
     expect(response.status).toBe(200);
     const data = await parseSSEResponse(response);
     expect(data.result.isError).toBe(true);
@@ -872,10 +1084,12 @@ describe("edge cases", () => {
 
   it("handles tool with no description (falls back to empty string)", async () => {
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       tools: {
-        no_desc: query(null, { args: makeValidator("object", { fields: {} }) }),
+        noDesc: query(functionRef, {
+          args: makeValidator("object", { fields: {} }),
+        }),
       },
     });
 
@@ -884,21 +1098,23 @@ describe("edge cases", () => {
     expect(response.status).toBe(200);
 
     const data = await parseSSEResponse(response);
-    const tool = data.result.tools.find((t: any) => t.name === "no_desc");
-    expect(tool.description).toBe("");
+    const tool = data.result.tools.find((t) => t.name === "noDesc");
+    expect(tool?.description).toBe("");
   });
 
   it("handles tool returning undefined result (coerced to null)", async () => {
     const mockClient = await getMockClient();
-    mockClient.query.mockResolvedValueOnce(undefined);
+    mockClient.query.mockResolvedValueOnce(missing);
 
     const server = createTestServer();
     const handler = server.handler();
 
-    const response = await handler.POST(mcpRequest("tools/call", {
-      name: "list_projects",
-      arguments: {},
-    }));
+    const response = await handler.POST(
+      mcpRequest("tools/call", {
+        arguments: {},
+        name: "listProjects",
+      }),
+    );
     expect(response.status).toBe(200);
 
     const data = await parseSSEResponse(response);
@@ -907,14 +1123,16 @@ describe("edge cases", () => {
 
   it("handles resource returning undefined result (coerced to null)", async () => {
     const mockClient = await getMockClient();
-    mockClient.query.mockResolvedValueOnce(undefined);
+    mockClient.query.mockResolvedValueOnce(missing);
 
     const server = createTestServer();
     const handler = server.handler();
 
-    const response = await handler.POST(mcpRequest("resources/read", {
-      uri: "space://space1",
-    }));
+    const response = await handler.POST(
+      mcpRequest("resources/read", {
+        uri: "space://space1",
+      }),
+    );
     expect(response.status).toBe(200);
   });
 
@@ -923,12 +1141,17 @@ describe("edge cases", () => {
     const handler = server.handler();
 
     const request = new Request("http://localhost/mcp", {
-      method: "POST",
+      body: JSON.stringify({
+        id: 1,
+        jsonrpc: "2.0",
+        method: "tools/list",
+        params: {},
+      }),
       headers: {
+        authorization: "Basic dXNlcjpwYXNz",
         "Content-Type": "application/json",
-        "Authorization": "Basic dXNlcjpwYXNz",
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      method: "POST",
     });
 
     const response = await handler.POST(request);
@@ -940,12 +1163,12 @@ describe("auth with convexToken", () => {
   it("sets auth on ConvexHttpClient when convexToken provided", async () => {
     const server = createMCPServer({
       auth: {
-        validate: async () => true,
-        convexToken: async () => "convex-jwt-token",
+        convexToken: () => Promise.resolve("convex-jwt-token"),
+        validate: () => Promise.resolve(true),
       },
       convexUrl: MOCK_CONVEX_URL,
       tools: {
-        test: query(null, { description: "Test" }),
+        test: query(functionRef, { description: "Test" }),
       },
     });
 
@@ -959,12 +1182,12 @@ describe("auth with convexToken", () => {
   it("does NOT call setAuth when convexToken returns undefined", async () => {
     const server = createMCPServer({
       auth: {
-        validate: async () => true,
-        convexToken: async () => undefined,
+        convexToken: () => Promise.resolve(missing),
+        validate: () => Promise.resolve(true),
       },
       convexUrl: MOCK_CONVEX_URL,
       tools: {
-        test: query(null, { description: "Test" }),
+        test: query(functionRef, { description: "Test" }),
       },
     });
 
@@ -979,13 +1202,13 @@ describe("auth with convexToken", () => {
     expect(() =>
       createMCPServer({
         auth: {
-          validate: async () => true,
-          convexToken: async () => "token",
+          convexToken: () => Promise.resolve("token"),
+          validate: () => Promise.resolve(true),
         },
         client: {
-          query: async () => null,
-          mutation: async () => null,
-          action: async () => null,
+          action: vi.fn(),
+          mutation: vi.fn(),
+          query: vi.fn(),
         },
       }),
     ).toThrow("Cannot use both 'client' and 'auth.convexToken'");

@@ -276,7 +276,6 @@ function check(
   return checker === undefined ? undefined : checker(validator, value, walk);
 }
 
-// eslint-disable-next-line write-good-comments/write-good-comments -- the example calls the public function by its name
 /**
  * Checks a value against a Convex validator at runtime.
  *

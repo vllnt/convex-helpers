@@ -37,14 +37,15 @@ describe("isAnonymousIdentity", () => {
 
 describe("convex-test identity", () => {
   it("enforces configured issuer before any host-row callback", async () => {
-    const lookup = vi.fn(async () => ({ id: "row" }));
-    const insert = vi.fn(async () => ({ id: "row" }));
+    const lookup = vi.fn(() => Promise.resolve({ id: "row" }));
+    const insert = vi.fn(() => Promise.resolve({ id: "row" }));
     const trusted = {
       auth: {
-        getUserIdentity: async () => ({
-          issuer: "https://issuer.example",
-          subject: "same",
-        }),
+        getUserIdentity: () =>
+          Promise.resolve({
+            issuer: "https://issuer.example",
+            subject: "same",
+          }),
       },
       trustedIssuer: "https://issuer.example",
     };
@@ -56,10 +57,11 @@ describe("convex-test identity", () => {
     const foreign = {
       ...trusted,
       auth: {
-        getUserIdentity: async () => ({
-          issuer: "https://attacker.example",
-          subject: "same",
-        }),
+        getUserIdentity: () =>
+          Promise.resolve({
+            issuer: "https://attacker.example",
+            subject: "same",
+          }),
       },
     };
     await expect(getFromAuth(foreign, lookup)).rejects.toThrow(
@@ -70,7 +72,7 @@ describe("convex-test identity", () => {
     ).rejects.toThrow("Untrusted issuer");
     const missing = {
       ...trusted,
-      auth: { getUserIdentity: async () => ({ subject: "same" }) },
+      auth: { getUserIdentity: () => Promise.resolve({ subject: "same" }) },
     };
     await expect(requireIdentity(missing)).rejects.toThrow("Untrusted issuer");
     expect(lookup).not.toHaveBeenCalled();
@@ -139,7 +141,7 @@ describe("convex-test identity", () => {
     expect(created.isAnonymous).toBe(true);
     const again = await authed.mutation(async (ctx) =>
       getOrCreateFromAuth(host(ctx), {
-        insert: async () => {
+        insert: () => {
           throw new Error("should not insert");
         },
         lookup: async (subject) =>
@@ -185,17 +187,18 @@ describe("convex-test identity", () => {
 });
 
 const calls = () => ({
-  insert: vi.fn(async () => ({ id: "row" })),
-  lookup: vi.fn(async () => ({ id: "row" })),
+  insert: vi.fn(() => Promise.resolve({ id: "row" })),
+  lookup: vi.fn(() => Promise.resolve({ id: "row" })),
 });
 
 describe("trustedIssuer is mandatory (fail closed)", () => {
   const signedIn = {
     auth: {
-      getUserIdentity: async () => ({
-        issuer: "https://a.example",
-        subject: "u1",
-      }),
+      getUserIdentity: () =>
+        Promise.resolve({
+          issuer: "https://a.example",
+          subject: "u1",
+        }),
     },
   };
 
@@ -288,7 +291,7 @@ describe("trustedIssuer is mandatory (fail closed)", () => {
     expect(created.isAnonymous).toBe(true);
     const again = await authed.mutation(async (ctx) =>
       getOrCreateFromAuth(host(ctx), {
-        insert: async () => {
+        insert: () => {
           throw new Error("should not insert");
         },
         lookup: async (subject) =>
@@ -333,9 +336,15 @@ describe("trustedIssuer is mandatory (fail closed)", () => {
   });
 });
 
+function outcomeFor(row: string): "deleted" | "patched" | "skipped" {
+  if (row === "a") return "patched";
+  if (row === "b") return "skipped";
+  return "deleted";
+}
+
 describe("retargetRows", () => {
   it("rejects oversized pages before callbacks", async () => {
-    const apply = vi.fn(async () => "patched" as const);
+    const apply = vi.fn(() => Promise.resolve("patched" as const));
     await expect(
       retargetRows(Array.from({ length: 1001 }), apply),
     ).rejects.toThrow(RangeError);
@@ -343,10 +352,11 @@ describe("retargetRows", () => {
   });
 
   it("stops on failure without starting later callbacks", async () => {
-    const apply = vi.fn(async (row: number) => {
-      if (row === 2) throw new Error("failed");
-      return "patched" as const;
-    });
+    const apply = vi.fn((row: number) =>
+      row === 2
+        ? Promise.reject(new Error("failed"))
+        : Promise.resolve("patched" as const),
+    );
     await expect(retargetRows([1, 2, 3], apply)).rejects.toThrow("failed");
     expect(apply.mock.calls).toEqual([[1], [2]]);
   });
@@ -366,16 +376,14 @@ describe("retargetRows", () => {
     expect(result.patched).toBe(1000);
   });
   it("counts patched, skipped, and deleted including empty", async () => {
-    expect(await retargetRows([], async () => "patched")).toEqual({
+    expect(await retargetRows([], () => Promise.resolve("patched"))).toEqual({
       deleted: 0,
       patched: 0,
       skipped: 0,
     });
-    const counted = await retargetRows(["a", "b", "c"], async (row) => {
-      if (row === "a") return "patched";
-      if (row === "b") return "skipped";
-      return "deleted";
-    });
+    const counted = await retargetRows(["a", "b", "c"], (row) =>
+      Promise.resolve(outcomeFor(row)),
+    );
     expect(counted).toEqual({ deleted: 1, patched: 1, skipped: 1 });
   });
 });

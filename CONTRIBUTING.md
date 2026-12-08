@@ -26,8 +26,8 @@ pnpm test:package  # after pnpm build: import and type-check the packed tarball
 ## Code Style
 
 - Prettier + ESLint (run `pnpm lint` before submitting)
-- `@vllnt/eslint-config` base — no convex-specific rules (type-B library, not a
-  component)
+- `@vllnt/eslint-config` `convexNode` preset with no local override; see the
+  Foundation section of AGENTS.md
 - No `any` — use `unknown` + type guards
 - Explicit return types on public APIs
 - TSDoc on every exported function

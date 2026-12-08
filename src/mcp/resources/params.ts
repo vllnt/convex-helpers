@@ -1,8 +1,9 @@
+// eslint-disable-line unicorn/prevent-abbreviations -- the file name ships in the npm package file list, which this change keeps identical
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import type { ConvexValidator } from "../types.js";
-import { convexArgsToZod } from "../validators.js";
+import { convexArgsToZod as convexArgumentsToZod } from "../validators.js";
 
 // Optional `-`, digits, optional fraction, optional exponent: "1", "-1.5", "2e3".
 const DECIMAL_PATTERN = /^-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?$/u;
@@ -23,7 +24,7 @@ const booleanText = z
   )
   .transform((value) => value === "true");
 
-function textSchema(kind: string): undefined | z.ZodTypeAny {
+function textSchema(kind: string): undefined | z.ZodType {
   if (kind === "float64") return decimalText;
   if (kind === "boolean") return booleanText;
   return undefined;
@@ -35,19 +36,30 @@ function textSchema(kind: string): undefined | z.ZodTypeAny {
  * fields accept decimal text and `"true"`/`"false"` and convert them. Fields
  * inside unions, arrays or objects are not converted.
  */
-export function resourceArgsToZod(
+export function resourceArgumentsToZod(
   argumentsValidator: ConvexValidator,
-): z.ZodObject<Record<string, z.ZodTypeAny>> {
-  const schema = convexArgsToZod(argumentsValidator);
-  const overrides: Record<string, z.ZodTypeAny> = {};
-  for (const [key, field] of Object.entries(argumentsValidator.fields ?? {})) {
-    const text = textSchema(field.kind);
-    if (text) {
-      overrides[key] = field.isOptional === "optional" ? text.optional() : text;
-    }
-  }
+): z.ZodObject<Record<string, z.ZodType>> {
+  const schema = convexArgumentsToZod(argumentsValidator);
+  const overrides = Object.fromEntries(
+    Object.entries(argumentsValidator.fields ?? {}).flatMap(
+      ([key, field]): [string, z.ZodType][] => {
+        const text = textSchema(field.kind);
+        if (!text) return [];
+        return [
+          [key, field.isOptional === "optional" ? text.optional() : text],
+        ];
+      },
+    ),
+  );
   return schema.extend(overrides);
 }
+
+/** What parsing one resource's URI params needs. */
+export type ResourceParameterSpec = {
+  exploded: ReadonlySet<string>;
+  schema?: ReturnType<typeof resourceArgumentsToZod>;
+  uriPattern: string;
+};
 
 // Same "<message> at <path>" per-issue text as recent SDK versions use for
 // tool input errors.
@@ -86,14 +98,16 @@ function decodeText(text: string): string {
  * Names of the template's exploded variables (`{ids*}`, `{?tags*}`).
  */
 export function explodedParameterNames(uriPattern: string): Set<string> {
-  const names = new Set<string>();
-  for (const [, expression = ""] of uriPattern.matchAll(/\{([^}]*)\}/gu)) {
-    for (const part of expression.replace(/^[#&+./?]/u, "").split(",")) {
-      const name = part.trim();
-      if (name.endsWith("*")) names.add(name.slice(0, -1).trim());
-    }
-  }
-  return names;
+  return new Set(
+    [...uriPattern.matchAll(/\{([^}]*)\}/gu)].flatMap(([, expression = ""]) =>
+      expression
+        .replace(/^[#&+./?]/u, "")
+        .split(",")
+        .map((part) => part.trim())
+        .filter((name) => name.endsWith("*"))
+        .map((name) => name.slice(0, -1).trim()),
+    ),
+  );
 }
 
 /**
@@ -103,7 +117,7 @@ export function explodedParameterNames(uriPattern: string): Set<string> {
  * already matches is kept as matched.
  */
 function listOrValue(
-  field: undefined | z.ZodTypeAny,
+  field: undefined | z.ZodType,
   value: string | string[],
 ): string | string[] {
   if (!field || typeof value !== "string" || field.safeParse(value).success) {
@@ -122,11 +136,9 @@ function listOrValue(
  *   when the params fail the schema; the text holds only zod messages about
  *   the caller's own params.
  */
-export function parseResourceParams(
-  uriPattern: string,
-  schema: ReturnType<typeof resourceArgsToZod> | undefined,
+export function parseResourceParameters(
+  { exploded, schema, uriPattern }: ResourceParameterSpec,
   parameters: Record<string, string | string[]>,
-  exploded: ReadonlySet<string>,
 ): unknown {
   const decoded = Object.fromEntries(
     Object.entries(parameters).map(([key, value]) => {

@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { z } from "zod";
 
 import { policyCallback } from "../callback.js";
@@ -10,6 +11,7 @@ import type {
   CallContext,
   LifecycleHooks,
   OnCallResult,
+  // eslint-disable-next-line unicorn/prevent-abbreviations -- published type name exported from ./mcp; renaming would change the API
   ToolDef,
 } from "./types.js";
 
@@ -17,10 +19,29 @@ type PreparedTool = {
   description: string;
   name: string;
   toolDef: ToolDef;
-  zodShape: Record<string, z.ZodTypeAny>;
+  zodShape: Record<string, z.ZodType>;
 };
 
-/** Largest delay `setTimeout` honors; larger values fire immediately. */
+/** What every tool call of one request shares: the Convex client, hooks and caller. */
+export type ToolCallScope = {
+  apiKey?: string;
+  client: ConvexClient;
+  hooks?: LifecycleHooks;
+  requestId: string;
+};
+
+type BaseContext = Omit<
+  CallContext,
+  "durationMs" | "error" | "phase" | "result"
+>;
+
+type ToolCall = {
+  base: BaseContext;
+  definition: ToolDef;
+  scope: ToolCallScope;
+};
+
+/** Largest delay `setTimeout` honors; larger values fire at once. */
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /**
@@ -38,44 +59,44 @@ export function isReservedKey(key: string): boolean {
 }
 
 function stripReservedFromShape(
-  shape: Record<string, z.ZodTypeAny>,
-): Record<string, z.ZodTypeAny> {
-  const filtered: Record<string, z.ZodTypeAny> = {};
-  for (const [key, value] of Object.entries(shape)) {
-    if (!isReservedKey(key)) {
-      filtered[key] = value;
-    }
+  shape: Record<string, z.ZodType>,
+): Record<string, z.ZodType> {
+  return Object.fromEntries(
+    Object.entries(shape).filter(([key]) => !isReservedKey(key)),
+  );
+}
+
+function assertValidTimeout(name: string, definition: ToolDef): void {
+  if (definition.timeout !== undefined && definition.type !== "query") {
+    throw new Error(
+      `Tool "${name}" cannot set a timeout on ${definition.type}: Convex execution cannot be cancelled safely`,
+    );
   }
-  return filtered;
+  if (
+    definition.timeout !== undefined &&
+    !(
+      Number.isFinite(definition.timeout) &&
+      definition.timeout >= 0 &&
+      definition.timeout <= MAX_TIMEOUT_MS
+    )
+  ) {
+    throw new Error(
+      `Tool "${name}" timeout must be a finite number of milliseconds between 0 and ${String(MAX_TIMEOUT_MS)}`,
+    );
+  }
 }
 
 export function prepareTools(tools: Record<string, ToolDef>): PreparedTool[] {
-  return Object.entries(tools).map(([name, toolDef]) => {
-    if (toolDef.timeout !== undefined && toolDef.type !== "query") {
-      throw new Error(
-        `Tool "${name}" cannot set a timeout on ${toolDef.type}: Convex execution cannot be cancelled safely`,
-      );
-    }
-    if (
-      toolDef.timeout !== undefined &&
-      !(
-        Number.isFinite(toolDef.timeout) &&
-        toolDef.timeout >= 0 &&
-        toolDef.timeout <= MAX_TIMEOUT_MS
-      )
-    ) {
-      throw new Error(
-        `Tool "${name}" timeout must be a finite number of milliseconds between 0 and ${String(MAX_TIMEOUT_MS)}`,
-      );
-    }
-    const zodSchema = toolDef.args
-      ? convexArgumentsToZod(toolDef.args)
+  return Object.entries(tools).map(([name, definition]) => {
+    assertValidTimeout(name, definition);
+    const zodSchema = definition.args
+      ? convexArgumentsToZod(definition.args)
       : undefined;
     const fullShape = zodSchema?.shape ?? {};
     return {
-      description: toolDef.description ?? "",
+      description: definition.description ?? "",
       name,
-      toolDef,
+      toolDef: definition,
       zodShape: stripReservedFromShape(fullShape),
     };
   });
@@ -89,26 +110,32 @@ export function prepareTools(tools: Record<string, ToolDef>): PreparedTool[] {
  * from the published schema and never injected, so every dispatched call will
  * fail Convex's own validator with "missing required arg".
  */
-export function findToolsWithReservedArgs(
+export function findToolsWithReservedArguments(
   tools: Record<string, ToolDef>,
 ): Map<string, string[]> {
-  const result = new Map<string, string[]>();
-  for (const [name, toolDef] of Object.entries(tools)) {
-    if (toolDef.args?.kind !== "object" || !toolDef.args.fields) continue;
-    const reserved = Object.keys(toolDef.args.fields).filter(isReservedKey);
-    if (reserved.length > 0) result.set(name, reserved);
-  }
-  return result;
+  return new Map(
+    Object.entries(tools).flatMap(
+      ([name, definition]): [string, string[]][] => {
+        if (definition.args?.kind !== "object" || !definition.args.fields) {
+          return [];
+        }
+        const reserved = Object.keys(definition.args.fields).filter(
+          isReservedKey,
+        );
+        return reserved.length > 0 ? [[name, reserved]] : [];
+      },
+    ),
+  );
 }
 
 async function invokeHook(
   hooks: LifecycleHooks | undefined,
   ctx: CallContext,
-  toolDef: ToolDef,
+  definition: ToolDef,
 ): Promise<OnCallResult | undefined> {
   try {
-    if (ctx.phase === "error" && toolDef.onError) {
-      const onError = toolDef.onError;
+    if (ctx.phase === "error" && definition.onError) {
+      const onError = definition.onError;
       const result = await policyCallback(
         async () =>
           (await onError(ctx as CallContext & { phase: "error" })) ?? undefined,
@@ -151,121 +178,132 @@ function executeWithTimeout<T>(
   ]);
 }
 
+function textResult(text: string): CallToolResult {
+  return { content: [{ text, type: "text" as const }] };
+}
+
+function errorResult(text: string): CallToolResult {
+  return { content: [{ text, type: "text" as const }], isError: true };
+}
+
+async function dispatch(
+  client: ConvexClient,
+  definition: ToolDef,
+  dispatchArguments: Record<string, unknown>,
+): Promise<unknown> {
+  switch (definition.type) {
+    case "query":
+      return (await client.query(definition.ref, dispatchArguments)) as unknown;
+    case "mutation":
+      return (await client.mutation(
+        definition.ref,
+        dispatchArguments,
+      )) as unknown;
+    case "action":
+      return (await client.action(
+        definition.ref,
+        dispatchArguments,
+      )) as unknown;
+    default:
+      throw new Error(`Unknown function type: ${String(definition.type)}`);
+  }
+}
+
+async function runTool(
+  call: ToolCall,
+  dispatchArguments: Record<string, unknown>,
+): Promise<CallToolResult> {
+  const { base, definition, scope } = call;
+  try {
+    const result = await executeWithTimeout(
+      dispatch(scope.client, definition, dispatchArguments),
+      definition.timeout,
+    );
+    const durationMs = Date.now() - base.startedAt;
+
+    await invokeHook(
+      scope.hooks,
+      { ...base, durationMs, phase: "success", result },
+      definition,
+    );
+    return textResult(stringifyConvex(result));
+  } catch (error) {
+    const durationMs = Date.now() - base.startedAt;
+    const hookResult = await invokeHook(
+      scope.hooks,
+      { ...base, durationMs, error, phase: "error" },
+      definition,
+    );
+    return errorResult(hookResult?.message ?? "Function execution failed");
+  }
+}
+
+/** Request args plus a `before` hook's `extendArgs`; hook values win on collision. */
+function withExtendedArguments(
+  arguments_: Record<string, unknown>,
+  beforeResult: OnCallResult | undefined,
+): Record<string, unknown> {
+  return beforeResult?.extendArgs &&
+    Object.keys(beforeResult.extendArgs).length > 0
+    ? { ...arguments_, ...beforeResult.extendArgs }
+    : arguments_;
+}
+
+function rejectReservedKeys(
+  arguments_: Record<string, unknown>,
+): CallToolResult | undefined {
+  const reservedKeys = Object.keys(arguments_).filter(isReservedKey);
+  if (reservedKeys.length === 0) return undefined;
+  return errorResult(
+    `Reserved arg keys not allowed in request: ${reservedKeys.join(", ")}. ` +
+      `Keys starting with "_" are reserved for framework-injected context.`,
+  );
+}
+
+async function callTool(
+  tool: PreparedTool,
+  scope: ToolCallScope,
+  arguments_: Record<string, unknown>,
+): Promise<CallToolResult> {
+  const startedAt = Date.now();
+  const definition = tool.toolDef;
+  const { onError: _onError, ref: _ref, ...publicDefinition } = definition;
+
+  const rejected = rejectReservedKeys(arguments_);
+  if (rejected) return rejected;
+
+  const base: BaseContext = {
+    apiKey: scope.apiKey,
+    args: arguments_,
+    requestId: scope.requestId,
+    startedAt,
+    toolDef: publicDefinition,
+    toolName: tool.name,
+  };
+
+  const beforeCtx: CallContext = { ...base, phase: "before" };
+  const beforeResult = await invokeHook(scope.hooks, beforeCtx, definition);
+  if (beforeResult?.abort) {
+    return errorResult(beforeResult.errorMessage ?? "Tool call rejected");
+  }
+
+  return runTool(
+    { base, definition, scope },
+    withExtendedArguments(arguments_, beforeResult),
+  );
+}
+
 export function registerTools(
   mcpServer: McpServer,
-  client: ConvexClient,
   tools: PreparedTool[],
-  hooks: LifecycleHooks | undefined,
-  requestId: string,
-  apiKey: string | undefined,
+  scope: ToolCallScope,
 ): void {
-  for (const { description, name, toolDef, zodShape } of tools) {
-    mcpServer.tool(
-      name,
-      description,
-      zodShape,
-      async (arguments_: Record<string, unknown>) => {
-        const startedAt = Date.now();
-        const { onError: _onError, ref: _ref, ...safeDef } = toolDef;
-
-        const reservedKeys = Object.keys(arguments_).filter(isReservedKey);
-        if (reservedKeys.length > 0) {
-          return {
-            content: [
-              {
-                text:
-                  `Reserved arg keys not allowed in request: ${reservedKeys.join(", ")}. ` +
-                  `Keys starting with "_" are reserved for framework-injected context.`,
-                type: "text" as const,
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        const baseCtx = {
-          apiKey,
-          args: arguments_,
-          requestId,
-          startedAt,
-          toolDef: safeDef,
-          toolName: name,
-        };
-
-        const beforeCtx: CallContext = { ...baseCtx, phase: "before" };
-        const beforeResult = await invokeHook(hooks, beforeCtx, toolDef);
-        if (beforeResult?.abort) {
-          return {
-            content: [
-              {
-                text: beforeResult.errorMessage ?? "Tool call rejected",
-                type: "text" as const,
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        const dispatchArguments =
-          beforeResult?.extendArgs &&
-          Object.keys(beforeResult.extendArgs).length > 0
-            ? { ...arguments_, ...beforeResult.extendArgs }
-            : arguments_;
-
-        try {
-          const callPromise = (async () => {
-            switch (toolDef.type) {
-              case "query":
-                return await client.query(toolDef.ref, dispatchArguments);
-              case "mutation":
-                return await client.mutation(toolDef.ref, dispatchArguments);
-              case "action":
-                return await client.action(toolDef.ref, dispatchArguments);
-              default:
-                throw new Error(
-                  `Unknown function type: ${String(toolDef.type)}`,
-                );
-            }
-          })();
-
-          const result = await executeWithTimeout(callPromise, toolDef.timeout);
-          const durationMs = Date.now() - startedAt;
-
-          const successCtx: CallContext = {
-            ...baseCtx,
-            durationMs,
-            phase: "success",
-            result,
-          };
-          await invokeHook(hooks, successCtx, toolDef);
-
-          return {
-            content: [
-              {
-                text: stringifyConvex(result),
-                type: "text" as const,
-              },
-            ],
-          };
-        } catch (error) {
-          const durationMs = Date.now() - startedAt;
-          const errorCtx: CallContext = {
-            ...baseCtx,
-            durationMs,
-            error,
-            phase: "error",
-          };
-
-          const errorResult = await invokeHook(hooks, errorCtx, toolDef);
-          const errorMessage =
-            errorResult?.message ?? "Function execution failed";
-
-          return {
-            content: [{ text: errorMessage, type: "text" as const }],
-            isError: true,
-          };
-        }
-      },
+  tools.forEach((tool) => {
+    mcpServer.registerTool(
+      tool.name,
+      { description: tool.description, inputSchema: tool.zodShape },
+      (arguments_: Record<string, unknown>) =>
+        callTool(tool, scope, arguments_),
     );
-  }
+  });
 }

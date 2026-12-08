@@ -504,7 +504,12 @@ describe("README.md and docs/API.md examples against the built package", () => {
     const config = ts.getParsedCommandLineOfConfigFile(
       join(root, "tsconfig.build.json"),
       { outDir: join(packageDirectory, "dist") },
-      { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined },
+      {
+        ...ts.sys,
+        onUnRecoverableConfigFileDiagnostic: () => {
+          /* A config error leaves `config` undefined, which is checked below. */
+        },
+      },
     );
     if (config === undefined)
       throw new Error("cannot read tsconfig.build.json");

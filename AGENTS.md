@@ -94,9 +94,8 @@ src/
    `absorb-convex-mcp` migration). It is host-`ctx` library glue with no sandboxed tables — exactly
    why it belongs in this type-B library rather than a separate repo. `@modelcontextprotocol/sdk` +
    `zod` are OPTIONAL peer deps so backend-only consumers pull zero MCP code. The source was ported
-   verbatim and held at 100% coverage; a scoped `src/mcp/**` eslint override exempts the proven
-   protocol/JSON-RPC/Web-Crypto code from opinionated style rules (each exemption justified inline in
-   `eslint.config.js`). Follow-up: migrate the MCP SDK `tool()`/`resource()` calls to
+   verbatim and is held at 100% coverage. It meets the full `convexNode` preset with no local
+   override (see Foundation) and registers tools and resources with the MCP SDK's
    `registerTool`/`registerResource`.
 
 ## Docs sync (MANDATORY)
@@ -122,3 +121,10 @@ pnpm test
 pnpm test:coverage
 pnpm test:package   # after build: install the packed tarball in a clean consumer
 ```
+
+## Foundation
+
+This package follows @vllnt/typescript and @vllnt/eslint-config strictly. Never turn off a tsconfig flag, add a
+local rule override or ignore, or use an inline eslint config to get green. A disable comment is for one line, names
+the rule and gives a reason (`// eslint-disable-next-line <rule> -- <why>`). If a rule is wrong, fix it in
+@vllnt/eslint-config. `pnpm lint` and `pnpm typecheck` pass with zero warnings.
