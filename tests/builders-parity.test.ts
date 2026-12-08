@@ -10,7 +10,7 @@ type Outcome = { error: string } | { value: unknown };
 
 type Name = "bareSubject" | "keyed" | "kind" | "subject" | "tagged";
 
-/* eslint-disable @typescript-eslint/no-explicit-any -- convex-test takes untyped references to fixture functions */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- convex-test takes untyped references to fixture functions
 type Functions = Record<Name, FunctionReference<any>>;
 
 function functionsOf(module: "ours" | "theirs"): Functions {
@@ -18,11 +18,11 @@ function functionsOf(module: "ours" | "theirs"): Functions {
   return Object.fromEntries(
     names.map((name) => [
       name,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- convex-test takes untyped references to fixture functions
       makeFunctionReference<any>(`builders/${module}:${name}`),
     ]),
   ) as Functions;
 }
-/* eslint-enable @typescript-eslint/no-explicit-any */
 
 async function outcome(run: () => Promise<unknown>): Promise<Outcome> {
   try {

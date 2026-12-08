@@ -28,11 +28,11 @@ import type {
 } from "convex/values";
 import { v } from "convex/values";
 
-/* eslint-disable @typescript-eslint/no-explicit-any -- Convex's own validator constraints are `Validator<any, any, any>` */
 /** Any Convex validator. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Convex's own validator constraints are `Validator<any, any, any>`
 export type AnyValidator = Validator<any, any, any>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Convex's own validator constraints are `Validator<any, any, any>`
 type AnySchema = SchemaDefinition<any, boolean>;
-/* eslint-enable @typescript-eslint/no-explicit-any */
 
 type Expand<TObject> =
   TObject extends Record<string, unknown>
