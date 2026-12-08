@@ -47,9 +47,9 @@ pnpm audit --prod --json
 ```
 
 Coverage at the remediation checkpoint: 204 tests (including a real-clock policy
-timeout), 100% statements, branches, functions and lines. Strict lint now
-includes identity integration tests and schema; legacy MCP integration fixtures
-remain excluded, explicitly rather than all tests. Typechecks now include host
+timeout), 100% statements, branches, functions and lines. Lint now covers
+every source, test, script and fixture with the full `convexNode` preset of
+@vllnt/eslint-config 2.4.0 and no local override. Typechecks now include host
 wrappers. Packed runtime imports of all four entries passed, and packed API
 TypeScript checks passed using
 `tsc --ignoreConfig --noEmit --strict --skipLibCheck --module NodeNext --target ES2022`

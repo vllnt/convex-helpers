@@ -1,6 +1,11 @@
 import type { ConvexValidator } from "../types.js";
 
-import type { CallContext, HookReturn, ToolDef } from "./types.js";
+import type {
+  CallContext,
+  HookReturn,
+  // eslint-disable-next-line unicorn/prevent-abbreviations -- published type name exported from ./mcp; renaming would change the API
+  ToolDef,
+} from "./types.js";
 
 type ToolOptions = {
   args?: ConvexValidator;
@@ -10,6 +15,25 @@ type ToolOptions = {
   timeout?: number;
 };
 
+/** The tool definition for `ref`, with only the options that are set. */
+function toolDefinition(
+  type: ToolDef["type"],
+  ref: unknown,
+  options: ToolOptions,
+): ToolDef {
+  return {
+    ...(options.args === undefined ? {} : { args: options.args }),
+    ...(options.description === undefined
+      ? {}
+      : { description: options.description }),
+    ...(options.onError === undefined ? {} : { onError: options.onError }),
+    ref,
+    ...(options.tags === undefined ? {} : { tags: options.tags }),
+    ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
+    type,
+  };
+}
+
 /**
  * Exposes a Convex query as an MCP tool.
  *
@@ -18,15 +42,7 @@ type ToolOptions = {
  * @returns The tool definition to put in `ServerConfig.tools`
  */
 export function query(ref: unknown, options: ToolOptions = {}): ToolDef {
-  return {
-    args: options.args,
-    description: options.description,
-    onError: options.onError,
-    ref,
-    tags: options.tags,
-    timeout: options.timeout,
-    type: "query",
-  };
+  return toolDefinition("query", ref, options);
 }
 
 /**
@@ -37,15 +53,7 @@ export function query(ref: unknown, options: ToolOptions = {}): ToolDef {
  * @returns The tool definition to put in `ServerConfig.tools`
  */
 export function mutation(ref: unknown, options: ToolOptions = {}): ToolDef {
-  return {
-    args: options.args,
-    description: options.description,
-    onError: options.onError,
-    ref,
-    tags: options.tags,
-    timeout: options.timeout,
-    type: "mutation",
-  };
+  return toolDefinition("mutation", ref, options);
 }
 
 /**
@@ -56,13 +64,5 @@ export function mutation(ref: unknown, options: ToolOptions = {}): ToolDef {
  * @returns The tool definition to put in `ServerConfig.tools`
  */
 export function action(ref: unknown, options: ToolOptions = {}): ToolDef {
-  return {
-    args: options.args,
-    description: options.description,
-    onError: options.onError,
-    ref,
-    tags: options.tags,
-    timeout: options.timeout,
-    type: "action",
-  };
+  return toolDefinition("action", ref, options);
 }

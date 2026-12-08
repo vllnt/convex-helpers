@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { asyncMap, NullDocumentError, nullThrows, pruneNull } from "./index.js";
 
+/** The input under test; these helpers exist to handle a `null` document. */
+// eslint-disable-next-line unicorn/no-null -- null is the value these tests feed in
+const nullValue = null;
+
+/** An explicit `undefined` argument, as callers pass it. */
+const missing = undefined;
+
 describe("asyncMap", () => {
   it("returns empty array for empty input", async () => {
     const result = await asyncMap([], (x: number) => Promise.resolve(x * 2));
@@ -19,9 +26,8 @@ describe("asyncMap", () => {
   });
 
   it("passes index to mapper", async () => {
-    const result = await asyncMap(
-      ["a", "b", "c"],
-      async (item, index) => `${String(index)}:${item}`,
+    const result = await asyncMap(["a", "b", "c"], (item, index) =>
+      Promise.resolve(`${String(index)}:${item}`),
     );
     expect(result).toEqual(["0:a", "1:b", "2:c"]);
   });
@@ -38,7 +44,6 @@ describe("pruneNull", () => {
   });
 
   it("removes all nulls", () => {
-    const nullValue: null = null;
     expect(pruneNull([nullValue, nullValue])).toEqual([]);
   });
 
@@ -47,7 +52,6 @@ describe("pruneNull", () => {
   });
 
   it("removes mixed null and undefined", () => {
-    const nullValue: null = null;
     expect(pruneNull([nullValue, undefined, nullValue])).toEqual([]);
   });
 
@@ -56,23 +60,19 @@ describe("pruneNull", () => {
   });
 
   it("filters mixed array of values and nulls", () => {
-    const nullValue: null = null;
     expect(pruneNull([1, nullValue, 2, undefined, 3])).toEqual([1, 2, 3]);
   });
 
   it("works with strings", () => {
-    const nullValue: null = null;
     expect(pruneNull(["a", nullValue, "b"])).toEqual(["a", "b"]);
   });
 
   it("works with objects", () => {
     const object = { id: 1 };
-    const nullValue: null = null;
     expect(pruneNull([object, nullValue])).toEqual([object]);
   });
 
   it("preserves falsy non-null values (0, false, empty string)", () => {
-    const nullValue: null = null;
     expect(pruneNull([0, false, "", nullValue, undefined])).toEqual([
       0,
       false,
@@ -130,7 +130,6 @@ describe("nullThrows", () => {
   });
 
   it("throws NullDocumentError when value is null", () => {
-    const nullValue: null = null;
     expect(() => {
       nullThrows(nullValue);
     }).toThrow(NullDocumentError);
@@ -138,19 +137,17 @@ describe("nullThrows", () => {
 
   it("throws NullDocumentError when value is undefined", () => {
     expect(() => {
-      nullThrows(undefined);
+      nullThrows(missing);
     }).toThrow(NullDocumentError);
   });
 
   it("throws with default message when no message supplied", () => {
-    const nullValue: null = null;
     expect(() => {
       nullThrows(nullValue);
     }).toThrow("Expected a non-null document");
   });
 
   it("throws with custom message when supplied", () => {
-    const nullValue: null = null;
     expect(() => {
       nullThrows(nullValue, "doc 123 not found");
     }).toThrow("doc 123 not found");

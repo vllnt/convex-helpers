@@ -42,7 +42,8 @@ async function hmacVerify(
   let sigBytes: Uint8Array<ArrayBuffer>;
   try {
     sigBytes = new Uint8Array(
-      Array.from(atob(signature), (c) => c.charCodeAt(0)),
+      /* v8 ignore next -- a one-character string always has a code point at 0 */
+      Array.from(atob(signature), (c) => c.codePointAt(0) ?? 0),
     );
   } catch {
     return false;
@@ -58,7 +59,7 @@ async function hmacVerify(
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(
-    Array.from(new Uint8Array(buf), (b) => String.fromCharCode(b)).join(""),
+    Array.from(new Uint8Array(buf), (b) => String.fromCodePoint(b)).join(""),
   );
 }
 

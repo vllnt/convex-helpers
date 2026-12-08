@@ -5,6 +5,7 @@
 // Runs without a build, so dist/ is covered by check-package-contents.sh at publish.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import console from "node:console";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 
@@ -15,6 +16,7 @@ import {
 } from "./document-links.mjs";
 
 const root = new URL("..", import.meta.url);
+/** @type {[{ files: { path: string }[] }]} */
 const [pack] = JSON.parse(
   execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
     cwd: root,
@@ -50,14 +52,15 @@ assert.deepEqual(
   `tarball ships internal file(s): ${leaked.join(", ")}`,
 );
 
+/** @param {string} path */
 const read = (path) => readFileSync(new URL(path, root), "utf8");
-const docs = new Map(
+const documents = new Map(
   [...packed]
     .filter((path) => /\.md$|^llms\.txt$/u.test(path))
     .sort()
     .map((path) => [path, read(path)]),
 );
-const unresolved = brokenLinks(docs, packed, posix);
+const unresolved = brokenLinks(documents, packed, posix);
 assert.deepEqual(
   unresolved,
   [],
@@ -83,7 +86,7 @@ assert.deepEqual(
   [],
   `shipped file(s) name repository-only files (link them on GitHub instead): ${named.join(", ")}`,
 );
-const mainLinks = linkTargets(docs.get("llms.txt")).filter((href) =>
+const mainLinks = linkTargets(documents.get("llms.txt")).filter((href) =>
   /github\.com\/[^)]*\/blob\/main\/(README\.md|CHANGELOG\.md|NOTICE|LICENSE|docs\/)/u.test(
     href,
   ),
@@ -94,6 +97,6 @@ assert.deepEqual(
   `llms.txt: link shipped files relatively, not to main: ${mainLinks.join(", ")}`,
 );
 
-console.log(
-  `OK    package docs: ${required.length} required file(s); links in ${[...docs.keys()].join(", ")} resolve; ${textFiles.length} shipped text file(s) name no repo-only file`,
+console.info(
+  `OK    package docs: ${String(required.length)} required file(s); links in ${[...documents.keys()].join(", ")} resolve; ${String(textFiles.length)} shipped text file(s) name no repo-only file`,
 );

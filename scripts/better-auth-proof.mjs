@@ -6,6 +6,7 @@
 // real Better Auth sessions, and sends the issued JWTs to Convex functions that
 // use src/identity.ts and src/better-auth.ts. Exits 0 only if every assertion holds.
 import { spawn, spawnSync } from "node:child_process";
+import console from "node:console";
 import {
   copyFileSync,
   existsSync,
@@ -17,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import process from "node:process";
 
 const root = resolve(import.meta.dirname, "..");
 const CLOUD_PORT = 3350;
@@ -36,13 +38,15 @@ const BACKEND_VERSION = "precompiled-2026-10-22-1447815";
 // Child processes inherit the caller's environment (proxy and CA settings the
 // Convex CLI and npm need) minus its CONVEX_* target and credential variables
 // (CONVEX_DEPLOYMENT, CONVEX_URL, CONVEX_DEPLOY_KEY, ...).
-const baseEnv = (extra) => ({
-  ...Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("CONVEX_")),
-  ),
-  CONVEX_AGENT_MODE: "anonymous",
-  ...extra,
-});
+/** @param {[string, string][]} extra */
+const baseEnvironment = (extra) =>
+  Object.fromEntries([
+    ...Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("CONVEX_"),
+    ),
+    ["CONVEX_AGENT_MODE", "anonymous"],
+    ...extra,
+  ]);
 
 // Large installs go to /var/tmp (disk) when available; /tmp may be RAM-backed.
 const base =
@@ -55,19 +59,7 @@ mkdirSync(join(fixture, "convex"), { recursive: true });
 mkdirSync(home);
 
 const files = {
-  "package.json": JSON.stringify({
-    name: "better-auth-proof-fixture",
-    private: true,
-    type: "module",
-    dependencies: PINS,
-  }),
   "convex.json": '{"functions":"convex/"}',
-  "convex/convex.config.ts": `import betterAuth from "@convex-dev/better-auth/convex.config";
-import { defineApp } from "convex/server";
-const app = defineApp();
-app.use(betterAuth);
-export default app;
-`,
   "convex/auth.config.ts": `import { getAuthConfigProvider } from "@convex-dev/better-auth/auth-config";
 import type { AuthConfig } from "convex/server";
 export default { providers: [getAuthConfigProvider()] } satisfies AuthConfig;
@@ -101,17 +93,17 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
   });
 };
 `,
+  "convex/convex.config.ts": `import betterAuth from "@convex-dev/better-auth/convex.config";
+import { defineApp } from "convex/server";
+const app = defineApp();
+app.use(betterAuth);
+export default app;
+`,
   "convex/http.ts": `import { httpRouter } from "convex/server";
 import { authComponent, createAuth } from "./auth";
 const http = httpRouter();
 authComponent.registerRoutes(http, createAuth);
 export default http;
-`,
-  "convex/schema.ts": `import { defineSchema, defineTable } from "convex/server";
-import { v } from "convex/values";
-export default defineSchema({
-  users: defineTable({ subject: v.string() }).index("by_subject", ["subject"]),
-});
 `,
   // Host functions using this package's helpers. trustedIssuer is host config
   // (the deployment's own site URL), never a request argument.
@@ -166,6 +158,18 @@ export const count = query({
   handler: async (ctx) => (await ctx.db.query("users").collect()).length,
 });
 `,
+  "convex/schema.ts": `import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+export default defineSchema({
+  users: defineTable({ subject: v.string() }).index("by_subject", ["subject"]),
+});
+`,
+  "package.json": JSON.stringify({
+    dependencies: PINS,
+    name: "better-auth-proof-fixture",
+    private: true,
+    type: "module",
+  }),
   "verify.mjs": `import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -367,6 +371,7 @@ for (const name of results) console.log("  - " + name);
 `,
 };
 
+/** @type {import("node:child_process").ChildProcess | undefined} */
 let child;
 const cleanup = () => {
   if (child?.pid) {
@@ -376,20 +381,20 @@ const cleanup = () => {
       /* already exited */
     }
   }
-  rmSync(scratch, { recursive: true, force: true });
+  rmSync(scratch, { force: true, recursive: true });
 };
-for (const signal of ["SIGINT", "SIGTERM"]) {
+["SIGINT", "SIGTERM"].forEach((signal) => {
   process.on(signal, () => {
     cleanup();
     process.exit(130);
   });
-}
+});
 
 let status = 1;
 try {
-  for (const [name, content] of Object.entries(files)) {
+  Object.entries(files).forEach(([name, content]) => {
     writeFileSync(join(fixture, name), content);
-  }
+  });
   copyFileSync(
     join(root, "src/identity.ts"),
     join(fixture, "convex/identity.ts"),
@@ -398,7 +403,7 @@ try {
     join(root, "src/better-auth.ts"),
     join(fixture, "convex/betterAuthHelpers.ts"),
   );
-  console.log(`Fixture: ${fixture}`);
+  console.info(`Fixture: ${fixture}`);
 
   const before = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
   const install = spawnSync(
@@ -418,15 +423,15 @@ try {
     cwd: fixture,
     encoding: "utf8",
   });
-  console.log(list.stdout);
-  console.log(`Local backend: ${BACKEND_VERSION}`);
+  console.info(list.stdout);
+  console.info(`Local backend: ${BACKEND_VERSION}`);
 
-  const env = baseEnv({
-    HOME: home,
-    SITE_URL: `http://127.0.0.1:${SITE_PORT}`,
-    CLOUD_URL: `http://127.0.0.1:${CLOUD_PORT}`,
-  });
-  child = spawn(
+  const environment = baseEnvironment([
+    ["CLOUD_URL", `http://127.0.0.1:${String(CLOUD_PORT)}`],
+    ["HOME", home],
+    ["SITE_URL", `http://127.0.0.1:${String(SITE_PORT)}`],
+  ]);
+  const spawned = spawn(
     process.execPath,
     [
       join(fixture, "node_modules/convex/bin/main.js"),
@@ -443,14 +448,20 @@ try {
       "--start",
       `${process.execPath} verify.mjs`,
     ],
-    { cwd: fixture, env, stdio: "inherit", detached: true },
+    { cwd: fixture, detached: true, env: environment, stdio: "inherit" },
   );
+  child = spawned;
   status = await new Promise((done) => {
-    child.on("exit", (code) => done(code ?? 1));
-    child.on("error", () => done(1));
+    spawned.on("exit", (code) => {
+      done(code ?? 1);
+    });
+    spawned.on("error", () => {
+      done(1);
+    });
   });
   // `convex dev --once --start` does not forward the command's exit status, so
   // success requires the marker verify.mjs writes only after every assertion.
+  /** @type {{ ok?: boolean } | undefined} */
   let marker;
   try {
     marker = JSON.parse(
@@ -460,7 +471,7 @@ try {
     marker = undefined;
   }
   status = status === 0 && marker?.ok === true ? 0 : 1;
-  console.log(status === 0 ? "RESULT: PASS" : "RESULT: FAIL");
+  console.info(status === 0 ? "RESULT: PASS" : "RESULT: FAIL");
 } finally {
   cleanup();
 }

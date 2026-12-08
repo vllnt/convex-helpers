@@ -1,13 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { convertValidator, convexArgsToZod, UnsupportedValidatorError } from "../src/mcp/validators.js";
 
-function makeValidator(kind: string, extra: Record<string, unknown> = {}): any {
-  return { kind, isOptional: "required", ...extra };
-}
+import type { ConvexValidator } from "../src/mcp/types.js";
+import {
+  convertValidator,
+  convexArgsToZod as convexArgumentsToZod,
+  UnsupportedValidatorError,
+} from "../src/mcp/validators.js";
 
-function makeOptionalValidator(kind: string, extra: Record<string, unknown> = {}): any {
-  return { kind, isOptional: "optional", ...extra };
+import { makeValidator } from "./mcp-helpers.js";
+
+/** The input under test; `v.null()` and `v.any()` must accept `null`. */
+// eslint-disable-next-line unicorn/no-null -- null is the value these tests feed in
+const nullValue = null;
+
+/** An explicit `undefined` argument, as callers pass it. */
+const missing = undefined;
+
+function makeOptionalValidator(
+  kind: string,
+  extra: Partial<ConvexValidator> = {},
+): ConvexValidator {
+  return { isOptional: "optional", kind, ...extra };
 }
 
 describe("convertValidator", () => {
@@ -31,13 +45,13 @@ describe("convertValidator", () => {
 
   it("converts null", () => {
     const schema = convertValidator(makeValidator("null"));
-    expect(schema.parse(null)).toBe(null);
-    expect(() => schema.parse(undefined)).toThrow();
+    expect(schema.parse(nullValue)).toBe(nullValue);
+    expect(() => schema.parse(missing)).toThrow();
   });
 
   it("converts JSON int64 strings to bounded bigint values", () => {
     const schema = convertValidator(makeValidator("int64"));
-    expect(schema.parse("12345")).toBe(12345n);
+    expect(schema.parse("12345")).toBe(12_345n);
     expect(schema.parse("-9223372036854775808")).toBe(-(1n << 63n));
     expect(() => schema.parse("9223372036854775808")).toThrow();
     expect(() => schema.parse("1.5")).toThrow();
@@ -48,28 +62,36 @@ describe("convertValidator", () => {
     const malformed = ["12abc", "1.5", "0x10", "1e3"];
     const message = "Expected a decimal 64-bit integer string";
     const schemas = {
-      plain: convertValidator(makeValidator("int64")),
+      array: convertValidator(
+        makeValidator("array", {
+          element: makeValidator("int64"),
+        }),
+      ),
+      object: convertValidator(
+        makeValidator("object", {
+          fields: { value: makeValidator("int64") },
+        }),
+      ),
       optional: convertValidator(makeOptionalValidator("int64")),
-      object: convertValidator(makeValidator("object", {
-        fields: { value: makeValidator("int64") },
-      })),
-      array: convertValidator(makeValidator("array", {
-        element: makeValidator("int64"),
-      })),
+      plain: convertValidator(makeValidator("int64")),
     };
     const wrap = {
-      plain: (value: string) => value,
-      optional: (value: string) => value,
-      object: (value: string) => ({ value }),
       array: (value: string) => [value],
+      object: (value: string) => ({ value }),
+      optional: (value: string) => value,
+      plain: (value: string) => value,
     };
 
     for (const [shape, schema] of Object.entries(schemas)) {
       for (const value of malformed) {
         it(`${shape}: ${JSON.stringify(value)}`, () => {
-          const result = schema.safeParse(wrap[shape as keyof typeof wrap](value));
+          const result = schema.safeParse(
+            wrap[shape as keyof typeof wrap](value),
+          );
           expect(result.success).toBe(false);
-          expect(result.error?.issues.map((issue) => issue.message)).toEqual([message]);
+          expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+            message,
+          ]);
         });
       }
     }
@@ -99,12 +121,14 @@ describe("convertValidator", () => {
     expect(new Uint8Array(schema.parse("AQID") as ArrayBuffer)).toEqual(
       new Uint8Array([1, 2, 3]),
     );
-    expect(() => schema.parse("%%%" )).toThrow();
+    expect(() => schema.parse("%%%")).toThrow();
     expect(schema.description).toContain("base64");
   });
 
   it("converts id with table name description (AC-10)", () => {
-    const schema = convertValidator(makeValidator("id", { tableName: "spaces" }));
+    const schema = convertValidator(
+      makeValidator("id", { tableName: "spaces" }),
+    );
     expect(schema.parse("abc123")).toBe("abc123");
     expect(schema.description).toContain("Convex document ID");
     expect(schema.description).toContain("spaces");
@@ -116,7 +140,9 @@ describe("convertValidator", () => {
   });
 
   it("converts literal string", () => {
-    const schema = convertValidator(makeValidator("literal", { value: "hello" }));
+    const schema = convertValidator(
+      makeValidator("literal", { value: "hello" }),
+    );
     expect(schema.parse("hello")).toBe("hello");
     expect(() => schema.parse("world")).toThrow();
   });
@@ -128,75 +154,95 @@ describe("convertValidator", () => {
   });
 
   it("converts array", () => {
-    const schema = convertValidator(makeValidator("array", {
-      element: makeValidator("string"),
-    }));
+    const schema = convertValidator(
+      makeValidator("array", {
+        element: makeValidator("string"),
+      }),
+    );
     expect(schema.parse(["a", "b"])).toEqual(["a", "b"]);
     expect(() => schema.parse([1, 2])).toThrow();
   });
 
   it("converts object", () => {
-    const schema = convertValidator(makeValidator("object", {
-      fields: {
-        name: makeValidator("string"),
-        age: makeValidator("float64"),
-      },
-    }));
-    expect(schema.parse({ name: "Alice", age: 30 })).toEqual({ name: "Alice", age: 30 });
+    const schema = convertValidator(
+      makeValidator("object", {
+        fields: {
+          age: makeValidator("float64"),
+          name: makeValidator("string"),
+        },
+      }),
+    );
+    expect(schema.parse({ age: 30, name: "Alice" })).toEqual({
+      age: 30,
+      name: "Alice",
+    });
     expect(() => schema.parse({ name: 123 })).toThrow();
   });
 
   it("converts object with optional fields", () => {
-    const schema = convertValidator(makeValidator("object", {
-      fields: {
-        name: makeValidator("string"),
-        desc: makeOptionalValidator("string"),
-      },
-    }));
+    const schema = convertValidator(
+      makeValidator("object", {
+        fields: {
+          desc: makeOptionalValidator("string"),
+          name: makeValidator("string"),
+        },
+      }),
+    );
     expect(schema.parse({ name: "Alice" })).toEqual({ name: "Alice" });
-    expect(schema.parse({ name: "Alice", desc: "Hi" })).toEqual({ name: "Alice", desc: "Hi" });
+    expect(schema.parse({ desc: "Hi", name: "Alice" })).toEqual({
+      desc: "Hi",
+      name: "Alice",
+    });
   });
 
   it("converts nested objects", () => {
-    const schema = convertValidator(makeValidator("object", {
-      fields: {
-        nested: makeValidator("object", {
-          fields: {
-            deep: makeValidator("array", {
-              element: makeValidator("string"),
-            }),
-          },
-        }),
-      },
-    }));
-    expect(schema.parse({ nested: { deep: ["a", "b"] } })).toEqual({ nested: { deep: ["a", "b"] } });
+    const schema = convertValidator(
+      makeValidator("object", {
+        fields: {
+          nested: makeValidator("object", {
+            fields: {
+              deep: makeValidator("array", {
+                element: makeValidator("string"),
+              }),
+            },
+          }),
+        },
+      }),
+    );
+    expect(schema.parse({ nested: { deep: ["a", "b"] } })).toEqual({
+      nested: { deep: ["a", "b"] },
+    });
   });
 
   it("converts union of literals to enum (AC-11)", () => {
-    const schema = convertValidator(makeValidator("union", {
-      members: [
-        makeValidator("literal", { value: "a" }),
-        makeValidator("literal", { value: "b" }),
-        makeValidator("literal", { value: "c" }),
-      ],
-    }));
+    const schema = convertValidator(
+      makeValidator("union", {
+        members: [
+          makeValidator("literal", { value: "a" }),
+          makeValidator("literal", { value: "b" }),
+          makeValidator("literal", { value: "c" }),
+        ],
+      }),
+    );
     expect(schema.parse("a")).toBe("a");
     expect(schema.parse("b")).toBe("b");
     expect(() => schema.parse("d")).toThrow();
 
     const jsonSchema = z.toJSONSchema(schema);
     expect(jsonSchema).toHaveProperty("enum");
-    expect((jsonSchema as any).enum).toEqual(["a", "b", "c"]);
+    expect(jsonSchema.enum).toEqual(["a", "b", "c"]);
   });
 
   it("converts union of numeric literals to z.union of z.literal (not z.enum)", () => {
-    const schema = convertValidator(makeValidator("union", {
-      members: [
-        makeValidator("literal", { value: 1 }),
-        makeValidator("literal", { value: 2 }),
-        makeValidator("literal", { value: 3 }),
-      ],
-    }));
+    const schema = convertValidator(
+      makeValidator("union", {
+        members: [
+          makeValidator("literal", { value: 1 }),
+          makeValidator("literal", { value: 2 }),
+          makeValidator("literal", { value: 3 }),
+        ],
+      }),
+    );
     expect(schema.parse(1)).toBe(1);
     expect(schema.parse(2)).toBe(2);
     expect(() => schema.parse(4)).toThrow();
@@ -204,22 +250,23 @@ describe("convertValidator", () => {
   });
 
   it("converts mixed union", () => {
-    const schema = convertValidator(makeValidator("union", {
-      members: [
-        makeValidator("string"),
-        makeValidator("float64"),
-      ],
-    }));
+    const schema = convertValidator(
+      makeValidator("union", {
+        members: [makeValidator("string"), makeValidator("float64")],
+      }),
+    );
     expect(schema.parse("hello")).toBe("hello");
     expect(schema.parse(42)).toBe(42);
     expect(() => schema.parse(true)).toThrow();
   });
 
   it("converts record", () => {
-    const schema = convertValidator(makeValidator("record", {
-      key: makeValidator("string"),
-      value: makeValidator("float64"),
-    }));
+    const schema = convertValidator(
+      makeValidator("record", {
+        key: makeValidator("string"),
+        value: makeValidator("float64"),
+      }),
+    );
     expect(schema.parse({ a: 1, b: 2 })).toEqual({ a: 1, b: 2 });
     expect(() => schema.parse({ a: "not a number" })).toThrow();
   });
@@ -228,50 +275,76 @@ describe("convertValidator", () => {
     const schema = convertValidator(makeValidator("any"));
     expect(schema.parse("anything")).toBe("anything");
     expect(schema.parse(42)).toBe(42);
-    expect(schema.parse(null)).toBe(null);
+    expect(schema.parse(nullValue)).toBe(nullValue);
   });
 
   it("converts optional validators", () => {
     const schema = convertValidator(makeOptionalValidator("string"));
     expect(schema.parse("hello")).toBe("hello");
-    expect(schema.parse(undefined)).toBeUndefined();
+    expect(schema.parse(missing)).toBeUndefined();
   });
 
   it("throws UnsupportedValidatorError for unknown kinds (AC-13)", () => {
-    expect(() => convertValidator(makeValidator("futureType"))).toThrow(UnsupportedValidatorError);
-    expect(() => convertValidator(makeValidator("futureType"))).toThrow("futureType");
+    expect(() => convertValidator(makeValidator("futureType"))).toThrow(
+      UnsupportedValidatorError,
+    );
+    expect(() => convertValidator(makeValidator("futureType"))).toThrow(
+      "futureType",
+    );
   });
 
   it("throws on array with missing element", () => {
-    expect(() => convertValidator(makeValidator("array"))).toThrow(UnsupportedValidatorError);
+    expect(() => convertValidator(makeValidator("array"))).toThrow(
+      UnsupportedValidatorError,
+    );
   });
 
   it("throws on union with missing members", () => {
-    expect(() => convertValidator(makeValidator("union", { members: [] }))).toThrow(UnsupportedValidatorError);
+    expect(() =>
+      convertValidator(makeValidator("union", { members: [] })),
+    ).toThrow(UnsupportedValidatorError);
   });
 
   it("throws on record with missing key/value", () => {
-    expect(() => convertValidator(makeValidator("record"))).toThrow(UnsupportedValidatorError);
-    expect(() => convertValidator(makeValidator("record", { key: makeValidator("string") }))).toThrow(UnsupportedValidatorError);
+    expect(() => convertValidator(makeValidator("record"))).toThrow(
+      UnsupportedValidatorError,
+    );
+    expect(() =>
+      convertValidator(
+        makeValidator("record", { key: makeValidator("string") }),
+      ),
+    ).toThrow(UnsupportedValidatorError);
   });
 
   it("throws on record with non-string key", () => {
-    expect(() => convertValidator(makeValidator("record", {
-      key: makeValidator("float64"),
-      value: makeValidator("string"),
-    }))).toThrow('record key must be string or id, got "float64"');
+    expect(() =>
+      convertValidator(
+        makeValidator("record", {
+          key: makeValidator("float64"),
+          value: makeValidator("string"),
+        }),
+      ),
+    ).toThrow('record key must be string or id, got "float64"');
   });
 
   it("throws on record with invalid value validator", () => {
-    expect(() => convertValidator(makeValidator("record", {
-      key: makeValidator("string"),
-      value: "not-a-validator",
-    }))).toThrow("record (invalid value validator)");
+    expect(() =>
+      convertValidator(
+        makeValidator("record", {
+          key: makeValidator("string"),
+          value: "not-a-validator",
+        }),
+      ),
+    ).toThrow("record (invalid value validator)");
   });
 
   it("throws on literal with unsupported value type", () => {
-    expect(() => convertValidator(makeValidator("literal", { value: undefined }))).toThrow("literal (unsupported value type)");
-    expect(() => convertValidator(makeValidator("literal", { value: { nested: true } }))).toThrow("literal (unsupported value type)");
+    expect(() =>
+      convertValidator(makeValidator("literal", { value: undefined })),
+    ).toThrow("literal (unsupported value type)");
+    expect(() =>
+      convertValidator(makeValidator("literal", { value: { nested: true } })),
+    ).toThrow("literal (unsupported value type)");
   });
 
   it("handles object with no fields (returns empty object schema)", () => {
@@ -280,35 +353,46 @@ describe("convertValidator", () => {
   });
 
   it("handles single-member union", () => {
-    const schema = convertValidator(makeValidator("union", {
-      members: [makeValidator("string")],
-    }));
+    const schema = convertValidator(
+      makeValidator("union", {
+        members: [makeValidator("string")],
+      }),
+    );
     expect(schema.parse("hello")).toBe("hello");
   });
 });
 
 describe("convexArgsToZod", () => {
   it("converts object validator to Zod object", () => {
-    const zodSchema = convexArgsToZod(makeValidator("object", {
-      fields: {
-        name: makeValidator("string"),
-        count: makeValidator("float64"),
-      },
-    }));
-    expect(zodSchema.parse({ name: "test", count: 5 })).toEqual({ name: "test", count: 5 });
+    const zodSchema = convexArgumentsToZod(
+      makeValidator("object", {
+        fields: {
+          count: makeValidator("float64"),
+          name: makeValidator("string"),
+        },
+      }),
+    );
+    expect(zodSchema.parse({ count: 5, name: "test" })).toEqual({
+      count: 5,
+      name: "test",
+    });
   });
 
   it("handles empty object", () => {
-    const zodSchema = convexArgsToZod(makeValidator("object", { fields: {} }));
+    const zodSchema = convexArgumentsToZod(
+      makeValidator("object", { fields: {} }),
+    );
     expect(zodSchema.parse({})).toEqual({});
   });
 
   it("handles object with no fields property", () => {
-    const zodSchema = convexArgsToZod(makeValidator("object"));
+    const zodSchema = convexArgumentsToZod(makeValidator("object"));
     expect(zodSchema.parse({})).toEqual({});
   });
 
   it("throws on non-object validator", () => {
-    expect(() => convexArgsToZod(makeValidator("string"))).toThrow("v.object()");
+    expect(() => convexArgumentsToZod(makeValidator("string"))).toThrow(
+      "v.object()",
+    );
   });
 });

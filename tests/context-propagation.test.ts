@@ -9,41 +9,43 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
 import { createMCPServer } from "../src/mcp/server.js";
 import { action, mutation, query } from "../src/mcp/tools/helpers.js";
-import type { CallContext, ConvexValidator } from "../src/mcp/types.js";
+import type { CallContext } from "../src/mcp/types.js";
+
+import {
+  makeValidator,
+  type MockClient,
+  parseSSEResponse,
+} from "./mcp-helpers.js";
+
+/** Placeholder Convex function reference; the mock client ignores it. */
+const functionRef = "test:function";
 
 const MOCK_CONVEX_URL = "https://test-deployment.convex.cloud";
 
-function makeValidator(kind: string, extra: Partial<ConvexValidator> = {}): ConvexValidator {
-  return { kind, isOptional: "required", ...extra } satisfies ConvexValidator;
-}
-
 vi.mock("convex/browser", () => {
   const mockClient = {
-    query: vi.fn().mockResolvedValue({ ok: true }),
-    mutation: vi.fn().mockResolvedValue({ ok: true }),
     action: vi.fn().mockResolvedValue({ ok: true }),
+    mutation: vi.fn().mockResolvedValue({ ok: true }),
+    query: vi.fn().mockResolvedValue({ ok: true }),
     setAuth: vi.fn(),
   };
   return {
-    ConvexHttpClient: vi.fn(function MockConvexHttpClient() {
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- a vi.mock factory returns the module export by its name, ConvexHttpClient
+    ConvexHttpClient: vi.fn(function mockConvexHttpClient() {
       return mockClient;
     }),
-    __mockClient: mockClient,
+    mockClient,
   };
 });
 
-async function getMockClient() {
-  const mod = (await import("convex/browser")) as unknown as {
-    __mockClient: {
-      query: ReturnType<typeof vi.fn>;
-      mutation: ReturnType<typeof vi.fn>;
-      action: ReturnType<typeof vi.fn>;
-      setAuth: ReturnType<typeof vi.fn>;
-    };
+async function getMockClient(): Promise<MockClient> {
+  const module_ = (await import("convex/browser")) as unknown as {
+    mockClient: MockClient;
   };
-  return mod.__mockClient;
+  return module_.mockClient;
 }
 
 beforeEach(async () => {
@@ -54,43 +56,67 @@ beforeEach(async () => {
   mockClient.setAuth.mockReset();
 });
 
-function mcpRequest(method: string, params: Record<string, unknown> = {}, id: number = 1) {
+function mcpRequest(
+  method: string,
+  parameters: Record<string, unknown> = {},
+  id = 1,
+) {
   return new Request("http://localhost/mcp", {
-    method: "POST",
+    body: JSON.stringify({ id, jsonrpc: "2.0", method, params: parameters }),
     headers: {
+      accept: "application/json, text/event-stream",
+      authorization: "Bearer test-key",
       "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      Authorization: "Bearer test-key",
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    method: "POST",
   });
 }
 
-async function parseSSE(response: Response): Promise<{ result?: { isError?: boolean; content: { text: string }[] } }> {
-  const text = await response.text();
-  const dataLine = text.split("\n").find((line) => line.startsWith("data: "));
-  if (!dataLine) throw new Error(`No data line in SSE response: ${text}`);
-  return JSON.parse(dataLine.slice(6));
+const toolBuilders = { action, mutation, query };
+
+/** A server whose `before` hook injects `_injected` into one `toolType` tool. */
+function buildExtendingServer(toolType: keyof typeof toolBuilders) {
+  return createMCPServer({
+    auth: { validate: () => Promise.resolve(true) },
+    convexUrl: MOCK_CONVEX_URL,
+    hooks: {
+      onToolCall: ({ phase }) => {
+        if (phase !== "before") return;
+        return { extendArgs: { _injected: "ctx" } };
+      },
+    },
+    tools: {
+      tool: toolBuilders[toolType](functionRef, {
+        args: makeValidator("object", {
+          fields: {
+            _injected: makeValidator("string"),
+            x: makeValidator("string"),
+          },
+        }),
+        description: "tool",
+      }),
+    },
+  });
 }
 
 describe("context propagation: extendArgs", () => {
   it("merges hook-supplied extendArgs into dispatched args (query)", async () => {
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       hooks: {
-        onToolCall: async ({ phase, apiKey }) => {
+        onToolCall: ({ apiKey, phase }) => {
           if (phase !== "before") return;
-          return { extendArgs: { _mcp_apiKey: apiKey, _mcp_scope: "read" } };
+          return { extendArgs: { _mcpApiKey: apiKey, _mcpScope: "read" } };
         },
       },
       tools: {
-        list: query(null, {
+        list: query(functionRef, {
           args: makeValidator("object", {
             fields: {
+              _mcpApiKey: makeValidator("string"),
+              _mcpScope: makeValidator("string"),
               userArg: makeValidator("string"),
-              _mcp_apiKey: makeValidator("string"),
-              _mcp_scope: makeValidator("string"),
             },
           }),
           description: "List",
@@ -99,47 +125,36 @@ describe("context propagation: extendArgs", () => {
     });
 
     const mockClient = await getMockClient();
-    const response = await server
-      .handler()
-      .POST(mcpRequest("tools/call", { name: "list", arguments: { userArg: "hello" } }));
+    const response = await server.handler().POST(
+      mcpRequest("tools/call", {
+        arguments: { userArg: "hello" },
+        name: "list",
+      }),
+    );
     await response.text();
 
     expect(mockClient.query).toHaveBeenCalledTimes(1);
-    expect(mockClient.query).toHaveBeenCalledWith(null, {
+    expect(mockClient.query).toHaveBeenCalledWith(functionRef, {
+      _mcpApiKey: "test-key",
+      _mcpScope: "read",
       userArg: "hello",
-      _mcp_apiKey: "test-key",
-      _mcp_scope: "read",
     });
   });
 
   it("merges extendArgs for mutations and actions too", async () => {
     const mockClient = await getMockClient();
 
-    const buildServer = (toolType: "query" | "mutation" | "action") =>
-      createMCPServer({
-        auth: { validate: async () => true },
-        convexUrl: MOCK_CONVEX_URL,
-        hooks: {
-          onToolCall: async ({ phase }) => {
-            if (phase !== "before") return;
-            return { extendArgs: { _injected: "ctx" } };
-          },
-        },
-        tools: {
-          tool: (toolType === "query" ? query : toolType === "mutation" ? mutation : action)(null, {
-            args: makeValidator("object", {
-              fields: { x: makeValidator("string"), _injected: makeValidator("string") },
-            }),
-            description: "tool",
-          }),
-        },
-      });
-
     for (const t of ["query", "mutation", "action"] as const) {
       mockClient[t].mockClear();
-      const server = buildServer(t);
-      await server.handler().POST(mcpRequest("tools/call", { name: "tool", arguments: { x: "v" } })).then((r) => r.text());
-      expect(mockClient[t]).toHaveBeenCalledWith(null, { x: "v", _injected: "ctx" });
+      const server = buildExtendingServer(t);
+      await server
+        .handler()
+        .POST(mcpRequest("tools/call", { arguments: { x: "v" }, name: "tool" }))
+        .then((r) => r.text());
+      expect(mockClient[t]).toHaveBeenCalledWith(functionRef, {
+        _injected: "ctx",
+        x: "v",
+      });
     }
   });
 
@@ -148,17 +163,19 @@ describe("context propagation: extendArgs", () => {
     // are rejected upfront). Hook-wins matters for non-reserved keys when a
     // consumer chooses to override request data — uncommon but supported.
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       hooks: {
-        onToolCall: async ({ phase }) => {
+        onToolCall: ({ phase }) => {
           if (phase !== "before") return;
           return { extendArgs: { tenantId: "server-resolved" } };
         },
       },
       tools: {
-        list: query(null, {
-          args: makeValidator("object", { fields: { tenantId: makeValidator("string") } }),
+        list: query(functionRef, {
+          args: makeValidator("object", {
+            fields: { tenantId: makeValidator("string") },
+          }),
           description: "list",
         }),
       },
@@ -167,34 +184,43 @@ describe("context propagation: extendArgs", () => {
     const mockClient = await getMockClient();
     await server
       .handler()
-      .POST(mcpRequest("tools/call", { name: "list", arguments: { tenantId: "client-supplied" } }))
+      .POST(
+        mcpRequest("tools/call", {
+          arguments: { tenantId: "client-supplied" },
+          name: "list",
+        }),
+      )
       .then((r) => r.text());
 
-    expect(mockClient.query).toHaveBeenCalledWith(null, { tenantId: "server-resolved" });
+    expect(mockClient.query).toHaveBeenCalledWith(functionRef, {
+      tenantId: "server-resolved",
+    });
   });
 
   it("undefined / empty extendArgs is a no-op", async () => {
-    const cases: Array<{ label: string; extendArgs: Record<string, unknown> | undefined }> = [
-      { label: "undefined", extendArgs: undefined },
-      { label: "empty", extendArgs: {} },
-    ];
+    const cases: {
+      extendArgs?: Record<string, unknown>;
+      label: string;
+    }[] = [{ label: "undefined" }, { extendArgs: {}, label: "empty" }];
 
     for (const { extendArgs } of cases) {
       const mockClient = await getMockClient();
       mockClient.query.mockClear();
 
       const server = createMCPServer({
-        auth: { validate: async () => true },
+        auth: { validate: () => Promise.resolve(true) },
         convexUrl: MOCK_CONVEX_URL,
         hooks: {
-          onToolCall: async ({ phase }) => {
+          onToolCall: ({ phase }) => {
             if (phase !== "before") return;
             return extendArgs === undefined ? undefined : { extendArgs };
           },
         },
         tools: {
-          list: query(null, {
-            args: makeValidator("object", { fields: { x: makeValidator("string") } }),
+          list: query(functionRef, {
+            args: makeValidator("object", {
+              fields: { x: makeValidator("string") },
+            }),
             description: "list",
           }),
         },
@@ -202,25 +228,29 @@ describe("context propagation: extendArgs", () => {
 
       await server
         .handler()
-        .POST(mcpRequest("tools/call", { name: "list", arguments: { x: "v" } }))
+        .POST(mcpRequest("tools/call", { arguments: { x: "v" }, name: "list" }))
         .then((r) => r.text());
 
-      expect(mockClient.query).toHaveBeenCalledWith(null, { x: "v" });
+      expect(mockClient.query).toHaveBeenCalledWith(functionRef, { x: "v" });
     }
   });
 
   it("abort wins over extendArgs — dispatch never happens", async () => {
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       hooks: {
-        onToolCall: async ({ phase }) => {
+        onToolCall: ({ phase }) => {
           if (phase !== "before") return;
-          return { abort: true, errorMessage: "blocked", extendArgs: { _x: "ignored" } };
+          return {
+            abort: true,
+            errorMessage: "blocked",
+            extendArgs: { _x: "ignored" },
+          };
         },
       },
       tools: {
-        list: query(null, {
+        list: query(functionRef, {
           args: makeValidator("object", { fields: {} }),
           description: "list",
         }),
@@ -228,8 +258,10 @@ describe("context propagation: extendArgs", () => {
     });
 
     const mockClient = await getMockClient();
-    const data = await parseSSE(
-      await server.handler().POST(mcpRequest("tools/call", { name: "list", arguments: {} })),
+    const data = await parseSSEResponse(
+      await server
+        .handler()
+        .POST(mcpRequest("tools/call", { arguments: {}, name: "list" })),
     );
     expect(data.result?.isError).toBe(true);
     expect(data.result?.content[0]?.text).toBe("blocked");
@@ -239,17 +271,17 @@ describe("context propagation: extendArgs", () => {
   it("error and success phases ignore extendArgs (only `before` honors it)", async () => {
     const seen: CallContext[] = [];
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       hooks: {
-        onToolCall: async (ctx) => {
+        onToolCall: (ctx) => {
           seen.push({ ...ctx });
           // Returning extendArgs from non-before phases is allowed but ignored.
           return { extendArgs: { _phase: ctx.phase } };
         },
       },
       tools: {
-        list: query(null, {
+        list: query(functionRef, {
           args: makeValidator("object", { fields: {} }),
           description: "list",
         }),
@@ -259,14 +291,16 @@ describe("context propagation: extendArgs", () => {
     const mockClient = await getMockClient();
     await server
       .handler()
-      .POST(mcpRequest("tools/call", { name: "list", arguments: {} }))
+      .POST(mcpRequest("tools/call", { arguments: {}, name: "list" }))
       .then((r) => r.text());
 
     // Hook fired in "before" + "success"; only "before" affected dispatch.
     const phases = seen.map((c) => c.phase);
     expect(phases).toContain("before");
     expect(phases).toContain("success");
-    expect(mockClient.query).toHaveBeenCalledWith(null, { _phase: "before" });
+    expect(mockClient.query).toHaveBeenCalledWith(functionRef, {
+      _phase: "before",
+    });
   });
 });
 
@@ -285,66 +319,84 @@ describe("context propagation: reserved `_` prefix rejection", () => {
    *     tool callback directly.
    */
   it("handler rejects `_*` args before hook runs (defense-in-depth)", async () => {
-    const { registerTools, prepareTools } = await import("../src/mcp/tools/register.js");
-    type ToolHandler = (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: { text: string }[] }>;
+    const { prepareTools, registerTools } =
+      await import("../src/mcp/tools/register.js");
+    type ToolHandler = (
+      arguments_: Record<string, unknown>,
+    ) => Promise<{ content: { text: string }[]; isError?: boolean }>;
 
     const mockClient = await getMockClient();
     const hookSpy = vi.fn();
     const captured: { handler?: ToolHandler } = {};
     const fakeServer = {
-      tool: (_name: string, _desc: string, _shape: unknown, h: ToolHandler) => {
+      registerTool: (_name: string, _config: unknown, h: ToolHandler) => {
         captured.handler = h;
       },
     };
 
     const prepared = prepareTools({
-      list: query(null, {
-        args: makeValidator("object", { fields: { _mcp_apiKey: makeValidator("string") } }),
+      list: query(functionRef, {
+        args: makeValidator("object", {
+          fields: { _mcpApiKey: makeValidator("string") },
+        }),
         description: "list",
       }),
     });
     registerTools(
       fakeServer as unknown as Parameters<typeof registerTools>[0],
-      mockClient as unknown as Parameters<typeof registerTools>[1],
       prepared,
-      { onToolCall: async (ctx) => { hookSpy(ctx.phase); } },
-      "test-request-id",
-      "test-key",
+      {
+        apiKey: "test-key",
+        client: mockClient,
+        hooks: {
+          onToolCall: (ctx) => {
+            hookSpy(ctx.phase);
+          },
+        },
+        requestId: "test-request-id",
+      },
     );
 
     const handler = captured.handler;
     if (!handler) throw new Error("registerTools did not register a handler");
-    const result = await handler({ _mcp_apiKey: "spoofed" });
+    const result = await handler({ _mcpApiKey: "spoofed" });
 
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain("Reserved arg keys not allowed");
-    expect(result.content[0]?.text).toContain("_mcp_apiKey");
+    expect(result.content[0]?.text).toContain("_mcpApiKey");
     expect(hookSpy).not.toHaveBeenCalled();
     expect(mockClient.query).not.toHaveBeenCalled();
   });
 
   it("handler error message lists every reserved key supplied", async () => {
-    const { registerTools, prepareTools } = await import("../src/mcp/tools/register.js");
-    type ToolHandler = (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: { text: string }[] }>;
+    const { prepareTools, registerTools } =
+      await import("../src/mcp/tools/register.js");
+    type ToolHandler = (
+      arguments_: Record<string, unknown>,
+    ) => Promise<{ content: { text: string }[]; isError?: boolean }>;
 
     const mockClient = await getMockClient();
     const captured: { handler?: ToolHandler } = {};
     const fakeServer = {
-      tool: (_name: string, _desc: string, _shape: unknown, h: ToolHandler) => {
+      registerTool: (_name: string, _config: unknown, h: ToolHandler) => {
         captured.handler = h;
       },
     };
 
     const prepared = prepareTools({
-      list: query(null, { args: makeValidator("object", { fields: {} }), description: "list" }),
+      list: query(functionRef, {
+        args: makeValidator("object", { fields: {} }),
+        description: "list",
+      }),
     });
     registerTools(
       fakeServer as unknown as Parameters<typeof registerTools>[0],
-      mockClient as unknown as Parameters<typeof registerTools>[1],
       prepared,
-      undefined,
-      "test-request-id",
-      "test-key",
+      {
+        apiKey: "test-key",
+        client: mockClient,
+        requestId: "test-request-id",
+      },
     );
 
     const handler = captured.handler;
@@ -360,24 +412,24 @@ describe("context propagation: reserved `_` prefix rejection", () => {
   it("MCP SDK schema-strip (layer 1): client-supplied `_*` keys never reach the dispatched action", async () => {
     // The MCP SDK validates request args against the published JSON Schema.
     // Since `prepareTools` strips `_*` from the published shape, the SDK's
-    // Zod validator silently drops `_*` keys from incoming args (Zod default
-    // strip mode). The dispatched call therefore never carries the spoofed
-    // value — which is exactly the security property we want.
+    // Zod validator drops `_*` keys from incoming args without an error (Zod
+    // default strip mode). So the dispatched call never carries the spoofed
+    // value: the security property we want.
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       hooks: {
-        onToolCall: async ({ phase }) => {
+        onToolCall: ({ phase }) => {
           if (phase !== "before") return;
-          return { extendArgs: { _mcp_apiKey: "server-validated" } };
+          return { extendArgs: { _mcpApiKey: "server-validated" } };
         },
       },
       tools: {
-        list: query(null, {
+        list: query(functionRef, {
           args: makeValidator("object", {
             fields: {
+              _mcpApiKey: makeValidator("string"),
               userArg: makeValidator("string"),
-              _mcp_apiKey: makeValidator("string"),
             },
           }),
           description: "list",
@@ -390,36 +442,39 @@ describe("context propagation: reserved `_` prefix rejection", () => {
       .handler()
       .POST(
         mcpRequest("tools/call", {
+          arguments: { _mcpApiKey: "spoofed", userArg: "v" },
           name: "list",
-          arguments: { userArg: "v", _mcp_apiKey: "spoofed" },
         }),
       )
       .then((r) => r.text());
 
-    // The dispatched args contain ONLY the server-validated value.
-    // The spoofed `_mcp_apiKey: "spoofed"` was stripped by the SDK before
+    // The dispatched args hold the server-validated value and nothing else.
+    // The spoofed `_mcpApiKey: "spoofed"` was stripped by the SDK before
     // our handler ran, then the hook injected the trusted value.
     expect(mockClient.query).toHaveBeenCalledTimes(1);
-    expect(mockClient.query).toHaveBeenCalledWith(null, {
+    expect(mockClient.query).toHaveBeenCalledWith(functionRef, {
+      _mcpApiKey: "server-validated",
       userArg: "v",
-      _mcp_apiKey: "server-validated",
     });
   });
 
   it("hook-supplied `_*` keys via extendArgs bypass the reject (server is trusted)", async () => {
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       hooks: {
-        onToolCall: async ({ phase }) => {
+        onToolCall: ({ phase }) => {
           if (phase !== "before") return;
-          return { extendArgs: { _mcp_apiKey: "server-injected" } };
+          return { extendArgs: { _mcpApiKey: "server-injected" } };
         },
       },
       tools: {
-        list: query(null, {
+        list: query(functionRef, {
           args: makeValidator("object", {
-            fields: { x: makeValidator("string"), _mcp_apiKey: makeValidator("string") },
+            fields: {
+              _mcpApiKey: makeValidator("string"),
+              x: makeValidator("string"),
+            },
           }),
           description: "list",
         }),
@@ -429,18 +484,21 @@ describe("context propagation: reserved `_` prefix rejection", () => {
     const mockClient = await getMockClient();
     await server
       .handler()
-      .POST(mcpRequest("tools/call", { name: "list", arguments: { x: "v" } }))
+      .POST(mcpRequest("tools/call", { arguments: { x: "v" }, name: "list" }))
       .then((r) => r.text());
 
-    expect(mockClient.query).toHaveBeenCalledWith(null, { x: "v", _mcp_apiKey: "server-injected" });
+    expect(mockClient.query).toHaveBeenCalledWith(functionRef, {
+      _mcpApiKey: "server-injected",
+      x: "v",
+    });
   });
 
   it("only top-level keys are rejected — nested `_*` keys pass through unchanged", async () => {
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       tools: {
-        list: query(null, {
+        list: query(functionRef, {
           args: makeValidator("object", {
             fields: {
               payload: makeValidator("object", {
@@ -458,29 +516,31 @@ describe("context propagation: reserved `_` prefix rejection", () => {
       .handler()
       .POST(
         mcpRequest("tools/call", {
-          name: "list",
           arguments: { payload: { _internal: "client-data" } },
+          name: "list",
         }),
       )
       .then((r) => r.text());
 
     // Top-level reject doesn't recurse — nested `_internal` is consumer territory.
-    expect(mockClient.query).toHaveBeenCalledWith(null, { payload: { _internal: "client-data" } });
+    expect(mockClient.query).toHaveBeenCalledWith(functionRef, {
+      payload: { _internal: "client-data" },
+    });
   });
 });
 
 describe("context propagation: schema stripping", () => {
   it("strips `_*` keys from published tool inputSchema", async () => {
     const server = createMCPServer({
-      auth: { validate: async () => true },
+      auth: { validate: () => Promise.resolve(true) },
       convexUrl: MOCK_CONVEX_URL,
       tools: {
-        list: query(null, {
+        list: query(functionRef, {
           args: makeValidator("object", {
             fields: {
+              _mcpApiKey: makeValidator("string"),
+              _mcpScope: makeValidator("string"),
               userArg: makeValidator("string"),
-              _mcp_apiKey: makeValidator("string"),
-              _mcp_scope: makeValidator("string"),
             },
           }),
           description: "list",
@@ -488,63 +548,107 @@ describe("context propagation: schema stripping", () => {
       },
     });
 
-    const data = await parseSSE(await server.handler().POST(mcpRequest("tools/list", {})));
+    const data = await parseSSEResponse(
+      await server.handler().POST(mcpRequest("tools/list", {})),
+    );
     const text = data.result?.content?.[0]?.text;
-    const parsed = text ? JSON.parse(text) : (data.result as unknown as { tools: { name: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] } }[] });
-    const tools = (parsed as { tools?: unknown[] }).tools ?? (data.result as unknown as { tools: { name: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] } }[] }).tools;
-    const listTool = (tools as { name: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] } }[]).find((t) => t.name === "list");
+    const parsed = text
+      ? JSON.parse(text)
+      : (data.result as unknown as {
+          tools: {
+            inputSchema: {
+              properties?: Record<string, unknown>;
+              required?: string[];
+            };
+            name: string;
+          }[];
+        });
+    const tools =
+      (parsed as { tools?: unknown[] }).tools ??
+      (
+        data.result as unknown as {
+          tools: {
+            inputSchema: {
+              properties?: Record<string, unknown>;
+              required?: string[];
+            };
+            name: string;
+          }[];
+        }
+      ).tools;
+    const listTool = (
+      tools as {
+        inputSchema: {
+          properties?: Record<string, unknown>;
+          required?: string[];
+        };
+        name: string;
+      }[]
+    ).find((t) => t.name === "list");
     expect(listTool).toBeDefined();
-    expect(Object.keys(listTool?.inputSchema.properties ?? {})).toEqual(["userArg"]);
+    expect(Object.keys(listTool?.inputSchema.properties ?? {})).toEqual([
+      "userArg",
+    ]);
     expect(listTool?.inputSchema.required ?? []).toEqual(["userArg"]);
   });
 });
 
-describe("findToolsWithReservedArgs", () => {
+describe("findToolsWithReservedArguments", () => {
   it("returns tools whose top-level args contain reserved `_*` keys", async () => {
-    const { findToolsWithReservedArgs } = await import("../src/mcp/tools/register.js");
-    const result = findToolsWithReservedArgs({
-      hasReserved: query(null, {
-        args: makeValidator("object", {
-          fields: { _mcp_apiKey: makeValidator("string"), userArg: makeValidator("string") },
-        }),
-        description: "with reserved",
-      }),
-      noReserved: query(null, {
-        args: makeValidator("object", { fields: { userArg: makeValidator("string") } }),
-        description: "no reserved",
-      }),
-      noArgs: query(null, { description: "no args" }),
-      nonObjectArgs: query(null, {
-        args: makeValidator("string"),
-        description: "non-object args",
-      }),
-      emptyFields: query(null, {
+    const { findToolsWithReservedArguments } =
+      await import("../src/mcp/tools/register.js");
+    const result = findToolsWithReservedArguments({
+      emptyFields: query(functionRef, {
         args: makeValidator("object"),
         description: "no fields",
       }),
+      hasReserved: query(functionRef, {
+        args: makeValidator("object", {
+          fields: {
+            _mcpApiKey: makeValidator("string"),
+            userArg: makeValidator("string"),
+          },
+        }),
+        description: "with reserved",
+      }),
+      noArgs: query(functionRef, { description: "no args" }),
+      nonObjectArgs: query(functionRef, {
+        args: makeValidator("string"),
+        description: "non-object args",
+      }),
+      noReserved: query(functionRef, {
+        args: makeValidator("object", {
+          fields: { userArg: makeValidator("string") },
+        }),
+        description: "no reserved",
+      }),
     });
 
-    expect(Array.from(result.entries())).toEqual([["hasReserved", ["_mcp_apiKey"]]]);
+    expect(Array.from(result.entries())).toEqual([
+      ["hasReserved", ["_mcpApiKey"]],
+    ]);
   });
 });
 
 describe("construction-time privacy for unhooked `_*` args", () => {
-  it("does not log tool configuration without an observer", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("does not log tool configuration without an observer", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(vi.fn());
     try {
       createMCPServer({
-        auth: { validate: async () => true },
+        auth: { validate: () => Promise.resolve(true) },
         convexUrl: MOCK_CONVEX_URL,
         tools: {
-          tool1: query(null, {
-            args: makeValidator("object", { fields: { _mcp_apiKey: makeValidator("string") } }),
+          tool1: query(functionRef, {
+            args: makeValidator("object", {
+              fields: { _mcpApiKey: makeValidator("string") },
+            }),
             description: "tool1",
           }),
-          tool2: query(null, {
+          tool2: query(functionRef, {
             args: makeValidator("object", {
               fields: {
-                _mcp_tenantId: makeValidator("string"),
-                _mcp_scope: makeValidator("string"),
+                _mcpScope: makeValidator("string"),
+                _mcpTenantId: makeValidator("string"),
                 userArg: makeValidator("string"),
               },
             }),
@@ -559,16 +663,18 @@ describe("construction-time privacy for unhooked `_*` args", () => {
     }
   });
 
-  it("does not warn when an onToolCall hook is configured", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("does not warn when an onToolCall hook is configured", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(vi.fn());
     try {
       createMCPServer({
-        auth: { validate: async () => true },
+        auth: { validate: () => Promise.resolve(true) },
         convexUrl: MOCK_CONVEX_URL,
-        hooks: { onToolCall: async () => undefined },
+        hooks: { onToolCall: vi.fn() },
         tools: {
-          tool1: query(null, {
-            args: makeValidator("object", { fields: { _mcp_apiKey: makeValidator("string") } }),
+          tool1: query(functionRef, {
+            args: makeValidator("object", {
+              fields: { _mcpApiKey: makeValidator("string") },
+            }),
             description: "tool1",
           }),
         },
@@ -580,15 +686,17 @@ describe("construction-time privacy for unhooked `_*` args", () => {
     }
   });
 
-  it("does not warn when no tools declare `_*` args", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("does not warn when no tools declare `_*` args", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(vi.fn());
     try {
       createMCPServer({
-        auth: { validate: async () => true },
+        auth: { validate: () => Promise.resolve(true) },
         convexUrl: MOCK_CONVEX_URL,
         tools: {
-          tool1: query(null, {
-            args: makeValidator("object", { fields: { userArg: makeValidator("string") } }),
+          tool1: query(functionRef, {
+            args: makeValidator("object", {
+              fields: { userArg: makeValidator("string") },
+            }),
             description: "tool1",
           }),
         },
@@ -603,37 +711,42 @@ describe("construction-time privacy for unhooked `_*` args", () => {
 
 describe("reserved-key reject logging", () => {
   it("does not log attacker-controlled keys when handler-layer reject fires", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(vi.fn());
     try {
-      const { registerTools, prepareTools } = await import("../src/mcp/tools/register.js");
-      type ToolHandler = (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: { text: string }[] }>;
+      const { prepareTools, registerTools } =
+        await import("../src/mcp/tools/register.js");
+      type ToolHandler = (
+        arguments_: Record<string, unknown>,
+      ) => Promise<{ content: { text: string }[]; isError?: boolean }>;
 
       const mockClient = await getMockClient();
       const captured: { handler?: ToolHandler } = {};
       const fakeServer = {
-        tool: (_name: string, _desc: string, _shape: unknown, h: ToolHandler) => {
+        registerTool: (_name: string, _config: unknown, h: ToolHandler) => {
           captured.handler = h;
         },
       };
 
       const prepared = prepareTools({
-        list: query(null, {
-          args: makeValidator("object", { fields: { _mcp_apiKey: makeValidator("string") } }),
+        list: query(functionRef, {
+          args: makeValidator("object", {
+            fields: { _mcpApiKey: makeValidator("string") },
+          }),
           description: "list",
         }),
       });
       registerTools(
         fakeServer as unknown as Parameters<typeof registerTools>[0],
-        mockClient as unknown as Parameters<typeof registerTools>[1],
         prepared,
-        undefined,
-        "rid-42",
-        undefined,
+        {
+          client: mockClient,
+          requestId: "rid-42",
+        },
       );
 
       const handler = captured.handler;
       if (!handler) throw new Error("registerTools did not register a handler");
-      const result = await handler({ _mcp_apiKey: "spoofed", _mcp_scope: "x" });
+      const result = await handler({ _mcpApiKey: "spoofed", _mcpScope: "x" });
       expect(result.isError).toBe(true);
       expect(mockClient.query).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();

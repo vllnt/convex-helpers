@@ -7,6 +7,7 @@ export type HookResult = OnCallResult | undefined;
 export type HookReturn = HookResult | Promise<HookResult> | Promise<void>;
 
 /** A Convex function exposed as an MCP tool; build it with `query()`, `mutation()` or `action()`. */
+// eslint-disable-next-line unicorn/prevent-abbreviations -- published type name exported from ./mcp; renaming would change the API
 export type ToolDef = {
   args?: ConvexValidator;
   description?: string;
@@ -24,6 +25,7 @@ export type CallContext = {
    * never forward it into function args, logs or responses. Inject a derived
    * principal or scope via `extendArgs` instead.
    */
+  // eslint-disable-next-line no-restricted-syntax -- published CallContext keeps apiKey as a required key in dist/mcp/tools/types.d.ts
   apiKey: string | undefined;
   args: Record<string, unknown>;
   durationMs?: number;

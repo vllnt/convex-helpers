@@ -8,6 +8,10 @@ import { describe, expect, it } from "vitest";
 import type { AnyValidator, ValidateOptions } from "./validators.js";
 import * as ours from "./validators.js";
 
+/** The input under test; validators must accept or reject `null`. */
+// eslint-disable-next-line unicorn/no-null -- null is the value these tests feed in
+const nullValue = null;
+
 class Point {
   x = 1;
 }
@@ -45,7 +49,7 @@ const corpus: [string, AnyValidator, unknown][] = [
   ["int64 ok", v.int64(), 1n],
   ["int64 bad", v.int64(), 1],
   ["boolean bad", v.boolean(), 0],
-  ["null ok", v.null(), null],
+  ["null ok", v.null(), nullValue],
   ["null bad", v.null(), undefined],
   ["bytes ok", v.bytes(), new ArrayBuffer(2)],
   ["bytes bad", v.bytes(), "AA=="],
@@ -56,7 +60,7 @@ const corpus: [string, AnyValidator, unknown][] = [
   ["literal string bad", v.literal("a"), "b"],
   ["literal number bad", v.literal(2), 3],
   ["literal object bad", v.literal("a"), { a: 1 }],
-  ["literal null bad", v.literal(true), null],
+  ["literal null bad", v.literal(true), nullValue],
   ["optional missing", v.optional(v.string()), undefined],
   ["required missing", v.string(), undefined],
   ["array ok", v.array(v.number()), [1, 2]],
@@ -69,7 +73,7 @@ const corpus: [string, AnyValidator, unknown][] = [
   ["object nested bad", user, { name: "n", tags: ["a", 2] }],
   ["object unknown field", user, { extra: 1, name: "n", tags: [] }],
   ["object undefined extra", user, { extra: undefined, name: "n", tags: [] }],
-  ["object null", user, null],
+  ["object null", user, nullValue],
   ["object string", user, "user"],
   ["object class instance", v.object({ x: v.number() }), new Point()],
   ["object nameless prototype", v.object({}), nameless],
@@ -126,7 +130,7 @@ const corpus: [string, AnyValidator, unknown][] = [
     v.record(v.union(v.literal("a"), v.literal("b")), v.number()),
     { c: 1 },
   ],
-  ["record not object", v.record(v.string(), v.number()), null],
+  ["record not object", v.record(v.string(), v.number()), nullValue],
   ["record array", v.record(v.string(), v.number()), [1, 2]],
   ["record empty array", v.record(v.string(), v.number()), []],
   ["record Date", v.record(v.string(), v.number()), new Date(0)],
