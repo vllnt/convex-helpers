@@ -159,7 +159,7 @@ export type CustomBuilder<
     PropertyValidators | Validator<any, any, any> | void,
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- `void` means "no validator", as in convex/server's ArgsArrayForOptionalValidator
   TReturnsValidator extends GenericValidator | PropertyValidators | void,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the public convex-helpers signatures constrain on Record<string, any> and Validator<any, any, any>
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the default return type, as in convex-helpers' own CustomBuilder
   TReturnValue extends ReturnValueForOptionalValidator<TReturnsValidator> = any,
   TOneOrZeroArguments extends
     ArgsArrayForOptionalValidator<TArgumentsValidator> =
@@ -207,17 +207,17 @@ export type CustomBuilder<
 /** The ctx type a custom builder's handlers receive. */
 export type CustomCtx<TBuilder> =
   TBuilder extends CustomBuilder<
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the public convex-helpers signatures constrain on Record<string, any> and Validator<any, any, any>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a wildcard that matches any CustomBuilder, as convex-helpers' own CustomCtx does
     any,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the public convex-helpers signatures constrain on Record<string, any> and Validator<any, any, any>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a wildcard that matches any CustomBuilder, as convex-helpers' own CustomCtx does
     any,
     infer TCustom,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the public convex-helpers signatures constrain on Record<string, any> and Validator<any, any, any>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a wildcard that matches any CustomBuilder, as convex-helpers' own CustomCtx does
     any,
     infer TInputCtx,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the public convex-helpers signatures constrain on Record<string, any> and Validator<any, any, any>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a wildcard that matches any CustomBuilder, as convex-helpers' own CustomCtx does
     any,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the public convex-helpers signatures constrain on Record<string, any> and Validator<any, any, any>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a wildcard that matches any CustomBuilder, as convex-helpers' own CustomCtx does
     any
   >
     ? Overwrite<TInputCtx, TCustom>
